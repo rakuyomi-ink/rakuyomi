@@ -753,6 +753,10 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
             on_next_callback = function()
               manga_reader.on_end_of_book_callback(true)
             end,
+            -- Pages turn right to left: NEXT and PREV swap sides.
+            is_rtl = function()
+              return self.ui.view.inverse_reading_order
+            end,
             on_chapter_name_callback = function()
               -- not need call UIManager:open because in `init` called
               ChapterListPopup:create {

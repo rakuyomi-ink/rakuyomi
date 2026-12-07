@@ -15,6 +15,9 @@ local px = Style.px
 --- Rakuyomi's chapter bar, shown with KOReader's bottom (or top) settings
 --- menu while reading a chapter:
 ---   [ CHAPTERS ] [ ‹ PREV ] [  Chapter name  ] [ NEXT › ]
+--- When pages turn right to left (manga), NEXT and PREV swap sides, so NEXT
+--- sits on the side the pages move towards:
+---   [ CHAPTERS ] [ ‹ NEXT ] [  Chapter name  ] [ PREV › ]
 --- CHAPTERS leaves the chapter for the chapter list; tapping the name
 --- opens the chapter picker.
 ---
@@ -38,6 +41,7 @@ local MangaReaderExtend = FrameContainer:extend {
 --- @field on_prev_callback fun(): nil
 --- @field on_next_callback fun(): nil
 --- @field on_chapter_name_callback fun(): nil
+--- @field is_rtl fun(): boolean|nil whether pages currently turn right to left
 --- @param opts MangaReaderExtendOpenOptions
 function MangaReaderExtend:create(opts)
   return MangaReaderExtend:new {
@@ -46,7 +50,8 @@ function MangaReaderExtend:create(opts)
     on_chapters_callback = opts.on_chapters_callback,
     on_prev_callback = opts.on_prev_callback,
     on_next_callback = opts.on_next_callback,
-    on_chapter_name_callback = opts.on_chapter_name_callback
+    on_chapter_name_callback = opts.on_chapter_name_callback,
+    is_rtl = opts.is_rtl,
   }
 end
 
@@ -71,15 +76,26 @@ function MangaReaderExtend:init()
     }
   end
 
+  -- Checked each time the bar is built, so it follows the reading mode.
+  local rtl = self.is_rtl and self.is_rtl() or false
+  local left, right
+  if rtl then
+    left = button("\u{2039} " .. _("NEXT"), next_w, self.on_next_callback)
+    right = button(_("PREV") .. " \u{203A}", prev_w, self.on_prev_callback)
+  else
+    left = button("\u{2039} " .. _("PREV"), prev_w, self.on_prev_callback)
+    right = button(_("NEXT") .. " \u{203A}", next_w, self.on_next_callback)
+  end
+
   local row = HorizontalGroup:new {
     align = "center",
     button(_("CHAPTERS"), chapters_w, self.on_chapters_callback, true),
     HorizontalSpan:new { width = gap },
-    button("\u{2039} " .. _("PREV"), prev_w, self.on_prev_callback),
+    left,
     HorizontalSpan:new { width = gap },
     button(self.chapter and getChapterDisplayName(self.chapter) or "", name_w, self.on_chapter_name_callback, false, px(2)),
     HorizontalSpan:new { width = gap },
-    button(_("NEXT") .. " \u{203A}", next_w, self.on_next_callback),
+    right,
   }
 
   local padded = FrameContainer:new {
