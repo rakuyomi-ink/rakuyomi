@@ -90,7 +90,6 @@
   <figure><img src="src/images/redesign/chapters.png" alt="Chapter list of a manga"><figcaption><strong>Chapters</strong>Resume, download, set a status or category.</figcaption></figure>
   <figure><img src="src/images/redesign/details.png" alt="Manga details page"><figcaption><strong>Details</strong>Cover, progress, status and description.</figcaption></figure>
   <figure><img src="src/images/redesign/search.png" alt="Search results"><figcaption><strong>Search</strong>Add to your library in one tap.</figcaption></figure>
-  
   <figure><img src="src/images/redesign/sources.png" alt="Available sources with INSTALL and INSTALLED tags"><figcaption><strong>Sources</strong>Pick the manga sites you read from.</figcaption></figure>
   <figure><img src="src/images/redesign/categories.png" alt="Categories tab"><figcaption><strong>Categories</strong>Group your manga your way.</figcaption></figure>
 </div>
@@ -131,8 +130,6 @@
   <p>If your Kindle is jailbroken and KOReader already opens on it, skip Part 1 and go straight to <a href="#part2">Part 2: install rakuyomi</a>.</p>
 </div>
 
-
-
 <div class="part" id="part1">
   <span>PART 1</span>
   <h2>Set up your Kindle</h2>
@@ -172,7 +169,7 @@
 <p>Follow the community guide at <a href="https://kindlemodding.org/">kindlemodding.org</a>. It's kept up to date for every Kindle and firmware, so this page doesn't repeat it.</p>
 <ol class="steps">
   <li><strong>Read the introduction.</strong> Open <a href="https://kindlemodding.org/jailbreaking/index.html">Jailbreaking Your Kindle</a> and read the warnings.</li>
-  <li><strong>Note your Kindle's details.</strong> On the Kindle, tap <strong>⋮ (three dots, top right) → Settings → Device options → Device info</strong>. Write down the <strong>firmware version</strong> and the <strong>serial number</strong>. You need both again later.</li>
+  <li><strong>Note your Kindle's details.</strong> On the Kindle, tap <strong>⋮ (three dots, top right) → Settings → Device options → Device info</strong>. Write down the <strong>firmware version</strong> and the <strong>serial number</strong>. The jailbreak wizard asks for both, and you need the firmware again in Part 2.</li>
   <li><strong>Find your jailbreak.</strong> Open the <a href="https://kindlemodding.org/jailbreak-wizard.html">jailbreak wizard</a> and answer its questions. It tells you which jailbreak to use.</li>
   <li><strong>Do the jailbreak it names,</strong> step by step, exactly as written.</li>
 </ol>
@@ -257,6 +254,8 @@
   <li><strong>Read offline:</strong> on a manga's page, tap <strong>DOWNLOAD UNREAD</strong> while on Wi-Fi.</li>
   <li><strong>Organise:</strong> <strong>STATUS</strong> moves a manga between Reading, Plan to read and Done. <strong>CATEGORY</strong> adds it to your own groups; make new ones on the home's Categories tab.</li>
   <li><strong>Long-press</strong> a manga in your library to rate it, write a note, or remove it.</li>
+  <li><strong>Long lists:</strong> <strong>«</strong> and <strong>»</strong> at the bottom jump to the first and last page. Tap <strong>PAGE 1 OF 40</strong> to type a page number.</li>
+  <li><strong>Chapter stamps:</strong> the black <strong>RESUME</strong> marks where you left off. A grey <strong>READ</strong> marks a chapter you finished.</li>
   <li><strong>Updating this plugin:</strong> download the new zip from the <a href="https://github.com/Shriyashzzz/rakuyomi/releases">Releases page</a> and repeat Part 2, Step 1. Don't install updates from the original rakuyomi's releases: they replace this redesign.</li>
 </ul>
 <div class="panel dark">
@@ -273,7 +272,7 @@
   <tr><td>No sources to install</td><td>Turn on Wi-Fi. If the list is still empty, check <strong>☰ → Source lists</strong> has <code>https://aidoku-community.github.io/sources/index.min.json</code>; if not, add it with <strong>+ ADD</strong>.<figure class="step-shot"><img src="src/images/redesign/source-lists.png" alt="Source lists with the Aidoku and LNReader lists"><figcaption>How Source lists should look.</figcaption></figure></td></tr>
   <tr><td>Search finds nothing</td><td>Turn on Wi-Fi, and check you installed at least one source.</td></tr>
   <tr><td>KOReader closes by itself</td><td>Connect the Kindle and open <code>koreader/crash.log</code>. Copy the last lines into a report on the <a href="https://github.com/Shriyashzzz/rakuyomi/issues">issues page</a>.</td></tr>
-  <tr><td>Wrong zip</td><td>Nothing breaks: rakuyomi just won't open. Delete the plugin folder and copy the other zip's folder in.</td></tr>
+  <tr><td>Wrong zip</td><td>rakuyomi shows an error or doesn't open. Your Kindle and library are fine: delete the plugin folder and copy in the folder from the right zip.</td></tr>
 </table>
 <p>For anything about the jailbreak or KOReader itself, see <a href="https://kindlemodding.org/">kindlemodding.org</a>.</p>
 
@@ -283,6 +282,7 @@
   <li><strong>A home screen</strong> that opens first: continue reading, then Reading, Plan to read, Done and Categories tabs. The classic library is still in <strong>☰ → Open the classic library</strong>.</li>
   <li><strong>The same look on every screen:</strong> chapter lists, search, details, notifications, settings, menus and popups.</li>
   <li><strong>Leave a chapter easily:</strong> the chapter bar at the end of each chapter.</li>
+  <li><strong>Long lists:</strong> first and last page buttons, and tap the page number to jump.</li>
   <li><strong>Ratings and notes</strong> for each manga, and <strong>your own sleep screen</strong> (your pictures, or the cover of what you're reading).</li>
   <li><strong>Fixes:</strong> memory leaks that slowed long searches, a crash on chapters without numbers, cancelling downloads, and locked chapters.</li>
   <li><strong>Other e-readers:</strong> Kobo and PocketBook use <code>rakuyomi-kindle.zip</code>, and the reMarkable Paper Pro uses <code>rakuyomi-aarch64.zip</code>. They install KOReader their own way, then follow Part 2, Step 1 from "Unzip it".</li>
