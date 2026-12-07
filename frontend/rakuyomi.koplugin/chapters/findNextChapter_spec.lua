@@ -123,4 +123,28 @@ describe('findNextChapter', function()
     ---@diagnostic disable-next-line: need-check-nil
     assert.equal('C', next_chapter.title)
   end)
+  it('should not crash when an unnumbered chapter comes before a numbered one', function()
+    -- The crash of 2026-12-07: a chapter without a number but with a later
+    -- date was picked first, then compared with a numbered chapter.
+    local current_chapter = makeChapter({ chapter_num = 1, last_updated = 100 })
+    local chapters = {
+      makeChapter({ chapter_num = nil, last_updated = 300, title = 'Extra' }),
+      makeChapter({ chapter_num = 2, last_updated = 200, title = 'Two' }),
+      current_chapter,
+    }
+
+    local next_chapter = findNextChapter(chapters, current_chapter)
+
+    assert.is_not_nil(next_chapter)
+    ---@diagnostic disable-next-line: need-check-nil
+    assert.equal('Two', next_chapter.title)
+  end)
+
+  it('should be nil when the current chapter is not in the list', function()
+    local chapters = { makeChapter({ chapter_num = 1 }) }
+    local missing = makeChapter({ volume_num = 9, chapter_num = 9 })
+    missing.chapter_num = nil
+
+    assert.is_nil(findNextChapter(chapters, missing))
+  end)
 end)

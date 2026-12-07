@@ -31,48 +31,50 @@ end
 --- the chapter list is ordered newest first.
 --- @return Chapter|nil chapter The next chapter, if found, or nil.
 local function findNextChapter(chapters, current_chapter, is_desc)
-  local best_candidate = nil
+  -- Two separate searches, so their candidates are never compared with each
+  -- other: a match by chapter number, and, for chapters without numbers, a
+  -- match by publish date. Comparing a numbered candidate with a dated one
+  -- compared a number with nil and crashed KOReader.
+  local by_number = nil
+  local by_date = nil
 
   for __, candidate in ipairs(chapters) do
     if candidate.chapter_num ~= nil and current_chapter.chapter_num ~= nil then
-      if candidate.chapter_num <= current_chapter.chapter_num then
-        goto continue
+      if candidate.chapter_num > current_chapter.chapter_num then
+        if by_number == nil or candidate.chapter_num < by_number.chapter_num then
+          by_number = candidate
+        elseif candidate.chapter_num == by_number.chapter_num
+            and current_chapter.scanlator ~= nil
+            and candidate.scanlator == current_chapter.scanlator then
+          -- Same number: prefer the same scanlation group.
+          by_number = candidate
+        end
       end
-
-      if best_candidate == nil then
-        best_candidate = candidate
-      elseif candidate.chapter_num < best_candidate.chapter_num then
-        best_candidate = candidate
-      elseif candidate.chapter_num == best_candidate.chapter_num
-          and current_chapter.scanlator ~= nil
-          and candidate.scanlator == current_chapter.scanlator then
-        best_candidate = candidate
-      end
-
-      goto continue
-    end
-
-    -- Both chapter numbers are unknown: compare by publish date instead,
-    -- picking the closest chapter published after the current one.
-    if candidate.last_updated ~= nil and current_chapter.last_updated ~= nil
+    elseif candidate.last_updated ~= nil and current_chapter.last_updated ~= nil
         and candidate.last_updated > current_chapter.last_updated then
-      if best_candidate == nil or candidate.last_updated < best_candidate.last_updated then
-        best_candidate = candidate
+      -- A chapter number is unknown: the closest chapter published after.
+      if by_date == nil or candidate.last_updated < by_date.last_updated then
+        by_date = candidate
       end
     end
-
-    ::continue::
   end
 
-  if best_candidate ~= nil then
-    return best_candidate
+  if by_number ~= nil then
+    return by_number
+  end
+  if by_date ~= nil then
+    return by_date
   end
 
   -- Fallback to the position in the chapter list. With descending order the
   -- next chapter sits right before the current one; with ascending order it
   -- sits right after it.
   local index = findChapterIndex(chapters, current_chapter)
-  assert(index ~= nil)
+  if index == nil then
+    -- The chapter is not in this list (a filter hides it): no next chapter,
+    -- rather than crashing KOReader.
+    return nil
+  end
 
   if is_desc == false then
     if index < #chapters then
