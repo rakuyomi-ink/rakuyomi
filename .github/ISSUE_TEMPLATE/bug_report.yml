@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for reporting! If one specific source returns wrong results or a 403, use the **Extension bug report** form instead.
 
-        Check the [install guide](https://shriyashzzz.github.io/rakuyomi/) and the [latest release](https://github.com/Shriyashzzz/rakuyomi/releases) first.
+        Check the [install guide](https://rakuyomi-ink.github.io/rakuyomi/) and the [latest release](https://github.com/rakuyomi-ink/rakuyomi/releases) first.
 
   - type: checkboxes
     id: preflight-checks

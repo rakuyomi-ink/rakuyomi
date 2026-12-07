@@ -4,13 +4,13 @@ Thanks for helping! Bug reports, ideas and code are all welcome.
 
 ## Reporting a problem
 
-Open an [issue](https://github.com/Shriyashzzz/rakuyomi/issues/new/choose) and pick the form that fits:
+Open an [issue](https://github.com/rakuyomi-ink/rakuyomi/issues/new/choose) and pick the form that fits:
 
 - **Bug report:** something in rakuyomi misbehaves.
 - **Extension bug report:** one source returns wrong results, empty lists or a 403.
 - **Feature request:** something you'd like it to do.
 
-Questions and early ideas go in [Discussions](https://github.com/Shriyashzzz/rakuyomi/discussions).
+Questions and early ideas go in [Discussions](https://github.com/rakuyomi-ink/rakuyomi/discussions).
 
 ## How the code is laid out
 
@@ -19,7 +19,7 @@ Questions and early ideas go in [Discussions](https://github.com/Shriyashzzz/rak
   - `widgets/MangaList.lua`: the list screen most pages are built on.
   - `MangaHome.lua`: the home screen.
 - `backend/`: the server, in Rust. It finds manga, talks to sources and stores your library.
-- `docs/manga-redesign.html`: the install guide, published at [shriyashzzz.github.io/rakuyomi](https://shriyashzzz.github.io/rakuyomi/).
+- `docs/manga-redesign.html`: the install guide, published at [rakuyomi-ink.github.io/rakuyomi](https://rakuyomi-ink.github.io/rakuyomi/).
 
 ## Trying a change
 

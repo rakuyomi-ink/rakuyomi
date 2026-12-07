@@ -28,13 +28,13 @@ With contributions from [enisbu](https://github.com/enisbu), [kravenos](https://
 
 ### Install
 
-New to Kindle modding? **Read the [step-by-step install guide](docs/manga-redesign.html)** ([view it as a page](https://shriyashzzz.github.io/rakuyomi/)). In short:
+New to Kindle modding? **Read the [step-by-step install guide](docs/manga-redesign.html)** ([view it as a page](https://rakuyomi-ink.github.io/rakuyomi/)). In short:
 
 Already jailbroken with KOReader working? Skip to step 3.
 
 1. **Jailbreak your Kindle** with the community guide at [kindlemodding.org](https://kindlemodding.org/), starting with its [jailbreak wizard](https://kindlemodding.org/jailbreak-wizard.html).
 2. **Install KOReader** with [Getting KOReader](https://kindlemodding.org/jailbreaking/whats-next/getting-koreader/).
-3. **Install this plugin:** download the zip for your device from this fork's [Releases](https://github.com/Shriyashzzz/rakuyomi/releases), unzip it, and copy the `rakuyomi.koplugin` folder into `koreader/plugins/` on the Kindle. Then restart KOReader.
+3. **Install this plugin:** download the zip for your device from this fork's [Releases](https://github.com/rakuyomi-ink/rakuyomi/releases), unzip it, and copy the `rakuyomi.koplugin` folder into `koreader/plugins/` on the Kindle. Then restart KOReader.
 4. **Install a source before searching:** in rakuyomi, tap **☰ → Manage sources → + ADD** and install one. Search finds nothing until you do.
 
 Works on Kindle, Kobo, PocketBook, reMarkable and desktop Linux. **Android isn't supported** (see below).
@@ -49,7 +49,7 @@ The rest of this README comes from the rakuyomi this version is built on.
 >
 > [BaconDroid's rakuyomi](https://github.com/BaconDroid/rakuyomi) is a maintained fork, the continuation of [@hanatsumi](https://github.com/hanatsumi)'s original project that Tachibana Shin took over when she stopped using e-readers. Credit for both belongs to them.
 >
-> The upstream repositories were deleted in 2026, so BaconDroid's fork hosts the original releases and user guide. This redesign has its own [releases](https://github.com/Shriyashzzz/rakuyomi/releases) and [install guide](https://shriyashzzz.github.io/rakuyomi/).
+> The upstream repositories were deleted in 2026, so BaconDroid's fork hosts the original releases and user guide. This redesign has its own [releases](https://github.com/rakuyomi-ink/rakuyomi/releases) and [install guide](https://rakuyomi-ink.github.io/rakuyomi/).
 >
 > `rakuyomi` currently supports all [Aidoku](https://github.com/Aidoku) sources including sources written with legacy SDK or next SDK ([Aidoku Community Sources](https://github.com/Aidoku-Community/sources)...)
 >
@@ -108,7 +108,7 @@ Features added by the earlier maintainers, all still in this version:
 
 ## Installation & Usage
 
-Install from this version's [releases](https://github.com/Shriyashzzz/rakuyomi/releases), following the [install guide](https://shriyashzzz.github.io/rakuyomi/). Don't install builds from BaconDroid's releases on top: they replace the redesign.
+Install from this version's [releases](https://github.com/rakuyomi-ink/rakuyomi/releases), following the [install guide](https://rakuyomi-ink.github.io/rakuyomi/). Don't install builds from BaconDroid's releases on top: they replace the redesign.
 
 For more on using rakuyomi, such as [offline mode](https://bacondroid.github.io/rakuyomi/user-guide/offline-mode.html) and the [recommended reader settings](https://bacondroid.github.io/rakuyomi/user-guide/reader-recommended-settings/README.html), see BaconDroid's [user guide](https://bacondroid.github.io/rakuyomi/).
 

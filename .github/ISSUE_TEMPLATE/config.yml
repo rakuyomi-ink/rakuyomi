@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Install guide
-    url: https://shriyashzzz.github.io/rakuyomi/
+    url: https://rakuyomi-ink.github.io/rakuyomi/
     about: Jailbreaking, installing KOReader and rakuyomi, adding sources, and common problems.
   - name: Releases
-    url: https://github.com/Shriyashzzz/rakuyomi/releases
+    url: https://github.com/rakuyomi-ink/rakuyomi/releases
     about: What changed in each version, and the plugin zips to download.
   - name: Questions and ideas
-    url: https://github.com/Shriyashzzz/rakuyomi/discussions
+    url: https://github.com/rakuyomi-ink/rakuyomi/discussions
     about: Ask how to do something, or share an idea before it becomes a request.

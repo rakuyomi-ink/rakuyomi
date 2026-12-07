@@ -15,7 +15,7 @@ local UpdateChecker = {}
 -- This fork's releases. The server's updater only knows BaconDroid's
 -- releases, and installing one would replace this build's redesign, so this
 -- build does not update itself.
-local FORK_RELEASES = "github.com/Shriyashzzz/rakuyomi/releases"
+local FORK_RELEASES = "github.com/rakuyomi-ink/rakuyomi/releases"
 
 function UpdateChecker:checkForUpdates()
   UIManager:show(InfoMessage:new {
