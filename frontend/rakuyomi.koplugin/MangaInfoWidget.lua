@@ -37,21 +37,8 @@ local function timeAgo(ts)
   return text .. " " .. _("ago")
 end
 
---- Sources often write descriptions in Markdown. Drop the marks that would
---- show as raw symbols (bold, italics, rule lines) and keep the words.
-local function plainDescription(text)
-  if not text or text == "" then
-    return nil
-  end
-  local lines = {}
-  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
-    if not line:match("^%s*[-_*=]+%s*$") or not line:match("[-_*=][-_*=][-_*=]") then
-      line = line:gsub("%*%*", ""):gsub("__", "")
-      table.insert(lines, line)
-    end
-  end
-  return (table.concat(lines, "\n"):gsub("\n\n\n+", "\n\n"):gsub("^%s+", ""):gsub("%s+$", ""))
-end
+-- Sources write descriptions in Markdown; show them as plain text.
+local plainDescription = require("utils/plainMarkdown")
 
 local function parse_iso8601(str)
   local year, month, day, hour, min, sec =
