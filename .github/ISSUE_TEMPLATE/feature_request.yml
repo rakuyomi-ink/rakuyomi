@@ -22,8 +22,10 @@ body:
     attributes:
       label: Scope
       options:
-        - Library view
-        - Reader
+        - Home screen and library
+        - Chapter list and details
+        - Reader and chapter bar
+        - Search
         - Sources and downloads
         - Settings
         - Tracking integrations

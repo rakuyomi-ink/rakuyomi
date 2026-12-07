@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Installation and user guide
-    url: https://bacondroid.github.io/rakuyomi/
-    about: Installing the plugin, adding sources, troubleshooting a 403.
-  - name: Release notes
-    url: https://github.com/BaconDroid/rakuyomi/releases
+  - name: Install guide
+    url: https://shriyashzzz.github.io/rakuyomi/
+    about: Jailbreaking, installing KOReader and rakuyomi, adding sources, and common problems.
+  - name: Releases
+    url: https://github.com/Shriyashzzz/rakuyomi/releases
     about: What changed in each version, and the plugin zips to download.
+  - name: Questions and ideas
+    url: https://github.com/Shriyashzzz/rakuyomi/discussions
+    about: Ask how to do something, or share an idea before it becomes a request.

@@ -1,26 +1,29 @@
 name: Bug report
-description: Something in the plugin itself misbehaves, on any screen or device
+description: Something in rakuyomi misbehaves, on any screen or device
 title: "[Bug]: "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        If the problem is one specific source returning wrong results or a 403, use the **Extension bug report** template instead.
+        Thanks for reporting! If one specific source returns wrong results or a 403, use the **Extension bug report** form instead.
 
-        Check the [user guide](https://bacondroid.github.io/rakuyomi/) and the [latest release](https://github.com/BaconDroid/rakuyomi/releases) before filing.
+        Check the [install guide](https://shriyashzzz.github.io/rakuyomi/) and the [latest release](https://github.com/Shriyashzzz/rakuyomi/releases) first.
 
-  - type: input
-    id: version
+  - type: checkboxes
+    id: preflight-checks
     attributes:
-      label: RakuYomi version
-      description: Rakuyomi > Settings, or `BUILD_INFO.json` inside the zip you installed.
-      placeholder: "1.45.1"
-    validations:
-      required: true
+      label: Before submitting
+      options:
+        - label: I searched the existing issues for this problem.
+          required: true
+        - label: I'm on the latest release of this rakuyomi.
+          required: true
+        - label: I removed secrets (cookies, tokens, private source URLs) from everything below.
+          required: true
 
   - type: dropdown
-    id: device
+    id: device-type
     attributes:
       label: Device
       options:
@@ -29,33 +32,73 @@ body:
         - PocketBook
         - reMarkable
         - Desktop Linux
-        - macOS (Apple Silicon)
-        - Other
+        - Other (say which in the description)
+    validations:
+      required: true
+
+  - type: input
+    id: device-model
+    attributes:
+      label: Model and firmware version
+      description: On a Kindle, the model is on your Amazon account under Content & Devices, and the firmware is under ⋮ → Settings → Device options → Device info.
+      placeholder: e.g., Kindle (11th Generation, 2024 Release), firmware 5.17.1
+    validations:
+      required: true
+
+  - type: input
+    id: rakuyomi-version
+    attributes:
+      label: rakuyomi version
+      description: The release you installed, e.g. the name of the zip's release, or BUILD_INFO.json inside koreader/plugins/rakuyomi.koplugin.
+      placeholder: e.g., v1.45.6-manga.1
+    validations:
+      required: true
+
+  - type: input
+    id: koreader-version
+    attributes:
+      label: KOReader version
+      description: In KOReader, ☰ → Help → About.
+      placeholder: e.g., 2026.07.2
     validations:
       required: true
 
   - type: textarea
-    id: what-happened
+    id: issue-description
     attributes:
-      label: What happens
-      description: What you did, what you expected, what you got instead.
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Screenshots help a lot (tap two opposite corners at once to take one).
     validations:
       required: true
 
   - type: textarea
-    id: logs
+    id: reproduction-steps
     attributes:
-      label: Logs
+      label: Steps to reproduce
+      placeholder: |
+        1. Open rakuyomi
+        2. Tap …
+        3. See …
+
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did it work in an earlier release?
+      options:
+        - "Yes"
+        - "No"
+        - "Not sure"
+
+  - type: textarea
+    id: crash-log
+    attributes:
+      label: Log
       description: |
-        Rakuyomi > Settings > View logs. Include the entry that names the failure, not the whole file. Remove cookies, tokens and source URLs before pasting.
+        Connect the device to a computer and open `koreader/crash.log`. Paste the lines from around the problem, not the whole file. Remove cookies, tokens and private source URLs first.
       render: text
 
-  - type: checkboxes
-    id: checks
+  - type: textarea
+    id: additional-information
     attributes:
-      label: Checks
-      options:
-        - label: I am on the latest release.
-          required: true
-        - label: I removed secrets (cookies, tokens, source URLs) from everything above.
-          required: true
+      label: Anything else
+      description: Settings you changed, other plugins you use, or anything that might help reproduce it.

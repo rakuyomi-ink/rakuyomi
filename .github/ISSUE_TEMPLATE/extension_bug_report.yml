@@ -1,7 +1,7 @@
 name: Extension bug report
 description: Report a problem with a specific source / extension (LNReader, MangaYomi, Tachiyomi/Mihon, Aidoku)
 title: "[Extension]: "
-labels: [bug, source]
+labels: [bug, sources]
 body:
   - type: markdown
     attributes:
