@@ -1,11 +1,13 @@
-name: Deploy mdBook to GitHub Pages
+name: Deploy the install guide to GitHub Pages
 
 on:
   push:
     branches:
       - main
     paths:
-      - 'docs/**'
+      - 'docs/manga-redesign.html'
+      - 'docs/src/images/redesign/**'
+      - '.github/workflows/deploy-pages.yml'
   # Allow manual triggering of the workflow
   workflow_dispatch:
 
@@ -24,30 +26,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-docs
- 
-      - name: Setup mdbook-admonish, mdbook
-        run: cargo install mdbook@0.0.28 mdbook-admonish
-      
-      - name: Build mdBook
+      # The site is the install guide, a single page, with its screenshots
+      # at the same relative paths it uses in the repo.
+      - name: Assemble the site
         run: |
-          cd docs
-          mdbook build
-      
+          mkdir -p _site/src/images
+          cp docs/manga-redesign.html _site/index.html
+          cp -r docs/src/images/redesign _site/src/images/
+          touch _site/.nojekyll
+
       - name: Upload artifact
-        id: deployment
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./docs/book
+          path: ./_site
 
   deploy:
     environment:
