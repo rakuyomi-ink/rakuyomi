@@ -91,6 +91,7 @@ function ChapterListPopup:updateItems()
     if self.chapter and chapter.id == self.chapter.id then
       item.tag = _("READING")
       item.tag_dark = true
+      item.tag_soft = false
     end
     table.insert(items, item)
   end

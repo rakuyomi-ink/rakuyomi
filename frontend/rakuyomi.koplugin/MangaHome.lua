@@ -536,8 +536,11 @@ function MangaHome:clearKeyword()
 end
 
 function MangaHome:turnPage(delta)
-  local target = self.page + delta
-  if target < 1 or target > self.page_count then
+  self:goToPage(self.page + delta)
+end
+
+function MangaHome:goToPage(target)
+  if target < 1 or target > self.page_count or target == self.page then
     return
   end
   self.page = target
@@ -816,8 +819,7 @@ function MangaHome:buildPager(width)
     width = width,
     page = self.page,
     page_count = self.page_count,
-    on_prev = function() self:turnPage(-1) end,
-    on_next = function() self:turnPage(1) end,
+    on_go = function(page) self:goToPage(page) end,
   }
 end
 

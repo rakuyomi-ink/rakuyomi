@@ -482,6 +482,7 @@ function ChapterListing:generateItemTableFromChapters(chapters)
     if next_chapter and chapter.id == next_chapter.id and not chapter.locked then
       item.tag = _("RESUME")
       item.tag_dark = true
+      item.tag_soft = false
     end
     table.insert(item_table, item)
   end
@@ -558,6 +559,8 @@ function ChapterListing.renderChapterItem(chapter, show_langs, show_scanlator)
   elseif chapter.read then
     tag = _("READ")
   end
+  -- READ is a grey stamp: the same shape as the black RESUME, but quieter.
+  local tag_soft = tag ~= nil and chapter.read and not chapter.locked
 
   return {
     text = table.concat(text_parts),
@@ -567,6 +570,7 @@ function ChapterListing.renderChapterItem(chapter, show_langs, show_scanlator)
     title = title,
     sub = table.concat(sub_parts, " \u{00B7} "),
     tag = tag,
+    tag_soft = tag_soft,
   }
 end
 
