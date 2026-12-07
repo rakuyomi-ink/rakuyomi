@@ -1,9 +1,10 @@
 name: "Build"
+# Off by default in this fork: it compiles the Rust server for every
+# target and publishes a release with semantic-release. Releases here are
+# made by release.yml from the official server build instead.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  # Run by hand only (Actions tab -> Run workflow).
+  workflow_dispatch:
 permissions:
   contents: write
   issues: write
