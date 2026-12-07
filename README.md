@@ -1,6 +1,45 @@
-# rakuyomi
+# rakuyomi: manga redesign
 
-**rakuyomi** is a manga reader plugin for [KOReader](https://github.com/koreader/koreader).
+**rakuyomi** is a manga reader plugin for [KOReader](https://github.com/koreader/koreader). This fork redesigns its look for e-ink and adds a home screen. Everything else works like the original.
+
+<table>
+  <tr>
+    <td><img src="docs/src/images/redesign/home.png" width="260" alt="Home screen" /></td>
+    <td><img src="docs/src/images/redesign/chapters.png" width="260" alt="Chapter list" /></td>
+    <td><img src="docs/src/images/redesign/details.png" width="260" alt="Manga details" /></td>
+  </tr>
+</table>
+
+### Credits
+
+rakuyomi was made by [hanatsumi](https://github.com/hanatsumi), then kept going by Tachibana Shin, and is now maintained by [BaconDroid](https://github.com/BaconDroid). This version is built on BaconDroid's. The sources, downloads, reader and server are all their work.
+
+With contributions from [enisbu](https://github.com/enisbu), [kravenos](https://github.com/kravenos), [AnthonyGress](https://github.com/AnthonyGress), [davidgith1](https://github.com/davidgith1), [leakspin](https://github.com/leakspin), [grvctr](https://github.com/grvctr), [Saizan](https://github.com/Saizan), [CalebPeterson404](https://github.com/CalebPeterson404), [cameronnold](https://github.com/cameronnold), [DVHcoding](https://github.com/DVHcoding), [cernoh](https://github.com/cernoh), [DermonCode](https://github.com/DermonCode), [FraI3mega](https://github.com/FraI3mega), [Funkey08](https://github.com/Funkey08), [Jofroop](https://github.com/Jofroop), [NOMADE55](https://github.com/NOMADE55), [mgrimace](https://github.com/mgrimace), [HernandezM-dev](https://github.com/HernandezM-dev), [ohaiibuzzle](https://github.com/ohaiibuzzle), [je09](https://github.com/je09), [rachelmgaldino](https://github.com/rachelmgaldino), [ramonhpr](https://github.com/ramonhpr), [T0pii](https://github.com/T0pii), [tramch](https://github.com/tramch), [yvolchkov](https://github.com/yvolchkov), [chiinthedesert](https://github.com/chiinthedesert), [issun-to-ookami](https://github.com/issun-to-ookami), [naestech](https://github.com/naestech), [trulow](https://github.com/trulow), and everyone who translated it. Thanks also to [KOReader](https://github.com/koreader/koreader), the [Aidoku community sources](https://github.com/Aidoku-Community/sources) and [kindlemodding.org](https://kindlemodding.org/). The redesign is by [Shriyashzzz](https://github.com/Shriyashzzz).
+
+### What's new in this fork
+
+- **A home screen** that opens first: continue reading, then Reading, Plan to read, Done and Categories tabs.
+- **The same look on every screen:** chapter lists, search, details, notifications, settings, menus and popups.
+- **Leave a chapter easily:** at the end of a chapter, a bar goes back to the chapter list or opens the next chapter.
+- **Ratings and notes** for each manga, and **your own sleep screen** (your pictures, or the cover of what you're reading).
+- **Fixes:** memory leaks that slowed long searches, a crash on chapters without numbers, cancelling downloads, and locked chapters.
+
+### Install
+
+New to Kindle modding? **Read the [step-by-step install guide](docs/manga-redesign.html)** ([view it as a page](https://htmlpreview.github.io/?https://github.com/Shriyashzzz/rakuyomi/blob/feat/manga-redesign/docs/manga-redesign.html)). In short:
+
+Already jailbroken with KOReader working? Skip to step 3.
+
+1. **Jailbreak your Kindle** with the community guide at [kindlemodding.org](https://kindlemodding.org/), starting with its [jailbreak wizard](https://kindlemodding.org/jailbreak-wizard.html).
+2. **Install KOReader** with [Getting KOReader](https://kindlemodding.org/jailbreaking/whats-next/getting-koreader/).
+3. **Install this plugin:** download the zip for your device from this fork's [Releases](https://github.com/Shriyashzzz/rakuyomi/releases), unzip it, and copy the `rakuyomi.koplugin` folder into `koreader/plugins/` on the Kindle. Then restart KOReader.
+4. **Install a source before searching:** in rakuyomi, tap **☰ → Manage sources → + ADD** and install one. Search finds nothing until you do.
+
+Updates for this redesign come only from this fork's Releases. Installing an update from the original rakuyomi replaces it.
+
+---
+
+The rest of this README is the original rakuyomi's.
 
 > [!IMPORTANT]
 >
