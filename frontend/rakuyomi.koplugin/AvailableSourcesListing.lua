@@ -1,28 +1,21 @@
 local UIManager = require("ui/uimanager")
-local Screen = require("device").screen
 local Trapper = require("ui/trapper")
-local Icons = require("Icons")
-local Button = require("ui/widget/button")
-local HorizontalGroup = require("ui/widget/horizontalgroup")
 
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
 local LoadingDialog = require("LoadingDialog")
-local Menu = require("widgets/Menu")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
 local NetworkMgr = require("ui/network/manager")
 local _ = require("gettext+")
 local Testing = require("testing")
 local CheckboxDialog = require("CheckboxDialog")
-local titleBarTextButtonHeight = require("widgets/TitleBarButtonHeight")
 local format_languages = require("utils/formatLanguages")
 local langNames = require("utils/languageNames")
 ---@diagnostic disable-next-line: different-requires
 local util = require("util")
 
-local DGENERIC_ICON_SIZE = G_defaults:readSetting("DGENERIC_ICON_SIZE")
 
-local Font = require("ui/font")
-local SMALL_FONT_FACE = Font:getFace("smallffont")
 
 --- Compares two source versions. Versions may be numbers (Aidoku) or
 --- strings (LNReader). When both sides are numeric the comparison is
@@ -108,7 +101,9 @@ end
 --- @field installed_sources SourceInformation[]
 --- @field available_sources SourceInformation[]
 --- @field on_return_callback fun(): nil
-local AvailableSourcesListing = Menu:extend {
+local AvailableSourcesListing = MangaList:extend {
+  -- Rows without covers are shorter.
+  row_height = Style.px(118),
   name = "available_sources_listing",
   is_enable_shortcut = false,
   is_popout = false,
@@ -136,9 +131,7 @@ function AvailableSourcesListing:init()
   self.available_sources = self.available_sources or {}
   self.installed_sources = self.installed_sources or {}
 
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
-  Menu.init(self)
+  MangaList.init(self)
 
   -- see `ChapterListing` for an explanation on this
   -- FIXME we could refactor this into a single class
@@ -149,7 +142,6 @@ function AvailableSourcesListing:init()
   self:extractAvailableRepos()
   self.langs_selected = sanitize_selection(self.langs_selected, self.langs, langNames.normalize)
   self.repos_selected = sanitize_selection(self.repos_selected, self.repos, function(id) return id end)
-  self:patchTitleBar()
 
   -- self:updateItems()
 end
@@ -168,17 +160,11 @@ function AvailableSourcesListing:updateItems()
   if #available_sources > 0 then
     self.item_table = self:generateItemTableFromInstalledAndAvailableSources(self.installed_sources,
       available_sources)
-    self.multilines_show_more_text = false
-    self.items_per_page = nil
-    self.single_line = true
   else
     self.item_table = self:generateEmptyViewItemTable()
-    self.multilines_show_more_text = true
-    self.items_per_page = 1
-    self.single_line = false
   end
 
-  Menu.updateItems(self)
+  MangaList.updateItems(self)
 end
 
 --- Builds the list of selectable languages from the user-configured
@@ -300,8 +286,6 @@ function AvailableSourcesListing:showSelectLanguage()
       self.langs_selected = value
       G_reader_settings:saveSetting("rakuyomi_langs_selected", value)
       self:updateItems()
-      self:patchTitleBar()
-      UIManager:setDirty(self.show_parent, "ui", self.dimen)
     end,
   }
 
@@ -322,74 +306,33 @@ function AvailableSourcesListing:showSelectRepos()
       self.repos_selected = value
       G_reader_settings:saveSetting("rakuyomi_repos_selected", value)
       self:updateItems()
-      self:patchTitleBar()
-      UIManager:setDirty(self.show_parent, "ui", self.dimen)
     end,
   }
 
   UIManager:show(dialog)
 end
 
---- Adds the language and repository filter buttons to the title bar.
---- @private
-function AvailableSourcesListing:patchTitleBar()
-  if #self.langs == 0 and #self.repos == 0 then
-    return
-  end
-
-  local left_icon_size_ratio = self.title_bar.left_icon_size_ratio
-  local left_icon_size = Screen:scaleBySize(DGENERIC_ICON_SIZE * left_icon_size_ratio)
-  local button_padding = Screen:scaleBySize(11)
-  local text_button_height = titleBarTextButtonHeight(self.title_bar, left_icon_size, button_padding)
-
+--- The language and repository filters in the title bar, each with how
+--- many are picked.
+function AvailableSourcesListing:barButtons()
   local buttons = {}
-
+  local function filterButton(label, count, on_tap)
+    return Style.textButton {
+      text = label .. (count > 0 and " " .. count or ""),
+      width = Style.px(count > 0 and 170 or 140),
+      height = Style.BUTTON,
+      size = 22,
+      dark = count > 0,
+      on_tap = on_tap,
+    }
+  end
   if #self.langs > 0 then
-    local count = #self.langs_selected
-    buttons[#buttons + 1] = Button:new {
-      text = Icons.LANG .. (count > 0 and " " .. count or ""),
-      face = SMALL_FONT_FACE,
-      bordersize = 0,
-      enabled = true,
-      height = text_button_height,
-      padding = button_padding,
-      text_font_bold = false,
-      callback = function()
-        self:showSelectLanguage()
-      end,
-    }
+    table.insert(buttons, filterButton(_("LANG"), #self.langs_selected, function() self:showSelectLanguage() end))
   end
-
   if #self.repos > 0 then
-    local repo_count = #self.repos_selected
-    buttons[#buttons + 1] = Button:new {
-      text = Icons.REPO .. (repo_count > 0 and " " .. repo_count or ""),
-      face = SMALL_FONT_FACE,
-      bordersize = 0,
-      enabled = true,
-      height = text_button_height,
-      padding = button_padding,
-      text_font_bold = false,
-      callback = function()
-        self:showSelectRepos()
-      end,
-    }
+    table.insert(buttons, filterButton(_("REPO"), #self.repos_selected, function() self:showSelectRepos() end))
   end
-
-  -- HorizontalGroup centres its children, which would push the shorter ones
-  -- down into the margin above the bottom line.
-  buttons.align = "top"
-  local filter_group = HorizontalGroup:new(buttons)
-  -- KOReader puts the close button at [3] and this menu sets no left icon, so
-  -- insert before it. Checking the slot first keeps a rebuilt title bar's own
-  -- close button intact, since patchTitleBar runs again on every filter change.
-  if self.filter_group and self.title_bar[3] == self.filter_group then
-    self.title_bar[3] = filter_group
-  else
-    table.insert(self.title_bar, 3, filter_group)
-  end
-  self.title_bar.left_button = filter_group
-  self.filter_group = filter_group
+  return buttons
 end
 
 ---@private
@@ -402,14 +345,14 @@ function AvailableSourcesListing:makeItem(source_information, installed_info)
   if installed_info then
     -- Installed
     if version_less(installed_info.version, source_information.version) then
-      mandatory = Icons.FA_ARROW_UP .. " " .. _("Update available!")
+      mandatory = _("UPDATE")
       callback = function() self:installSource(source_information) end
     else
-      mandatory = Icons.FA_CHECK .. " " .. _("Latest version installed")
+      mandatory = _("INSTALLED")
     end
   else
     -- Not installed
-    mandatory = Icons.FA_DOWNLOAD .. " " .. _("Installable")
+    mandatory = _("INSTALL")
     callback = function() self:installSource(source_information) end
   end
 
@@ -423,9 +366,11 @@ function AvailableSourcesListing:makeItem(source_information, installed_info)
 
   return {
     source_information = source_information,
-    text = source_information.name .. " (" .. _("version") .. " " .. tostring(source_information.version) .. ")",
-    mandatory = mandatory,
-    post_text = post_text,
+    title = source_information.name,
+    sub = "v" .. tostring(source_information.version) .. " · " .. post_text,
+    tag = mandatory,
+    -- Something to do (install or update) is a filled tag.
+    tag_dark = callback ~= nil,
     callback = callback,
   }
 end
@@ -472,7 +417,7 @@ end
 function AvailableSourcesListing:generateEmptyViewItemTable()
   return {
     {
-      text = _("No available sources found.") .. " " .. _("Try adding some source lists by looking at our README!"),
+      text = _("No available sources found.") .. " " .. _("Add a source list in Settings first."),
       dim = true,
       select_enabled = false,
     }
