@@ -9,8 +9,9 @@
 # Usage:
 #   scripts/package-lua.sh [target] [version]
 #     target   kindlehf (default), kindle, kindlea9, aarch64, desktop
-#     version  release tag to build on, e.g. v1.45.6
-#              (default: the newest tag in this repo)
+#     version  release tag to build on, e.g. v1.45.6 or v1.45.6-manga.2
+#              (default: the newest tag in this repo; a -manga suffix is
+#              dropped, since the official build has none)
 #
 # Output:
 #   build/package/<target>/rakuyomi.koplugin   copy this folder to koreader/plugins/
@@ -21,6 +22,9 @@ UPSTREAM="${UPSTREAM:-BaconDroid/rakuyomi}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${1:-kindlehf}"
 VERSION="${2:-$(git -C "$ROOT" describe --tags --abbrev=0)}"
+# This fork's tags add a suffix to the server version they build on
+# (v1.45.6-manga.2 builds on v1.45.6): the official build has no suffix.
+VERSION="${VERSION%%-manga*}"
 
 SOURCE="$ROOT/frontend/rakuyomi.koplugin"
 CACHE="$ROOT/build/upstream/$VERSION"

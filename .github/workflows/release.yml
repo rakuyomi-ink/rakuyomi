@@ -1,0 +1,52 @@
+name: Release
+
+# Push a tag such as v1.45.6-manga.2 to publish a release. The tag names
+# the official server version it builds on (v1.45.6) plus this fork's
+# suffix. The zips are the official server build with this repo's Lua,
+# made by scripts/package-lua.sh, the same script used locally.
+on:
+  push:
+    tags:
+      - 'v*-manga.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build a release for, e.g. v1.45.6-manga.2
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  luacheck:
+    uses: ./.github/workflows/luacheck.yml
+
+  release:
+    needs: luacheck
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Build the zips
+        run: |
+          mkdir -p dist
+          for target in kindlehf kindle kindlea9 aarch64 desktop; do
+            scripts/package-lua.sh "$target" "$TAG"
+            cp build/rakuyomi-"$target"-*.zip dist/rakuyomi-"$target".zip
+          done
+          ls -la dist
+
+      - name: Publish the release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip --clobber
+          else
+            gh release create "$TAG" dist/*.zip \
+              --title "rakuyomi for e-ink ${TAG#v}" \
+              --generate-notes
+          fi
