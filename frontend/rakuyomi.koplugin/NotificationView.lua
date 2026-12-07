@@ -2,19 +2,16 @@ local Trapper = require("ui/trapper")
 
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
-local Menu = require("widgets/Menu")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
 
-local ConfirmBox = require("ui/widget/confirmbox")
-local Device = require("device")
+local ConfirmBox = require("widgets/MangaConfirm")
 local UIManager = require("ui/uimanager")
 local _ = require("gettext+")
 local ChapterListing = require("ChapterListing")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 
-local MenuItemCover = require("patch/MenuItemCover")
-local MenuCustom = require("patch/MenuCustom")
 
-local Screen = Device.screen
 
 --- @class Menu
 --- @field new fun(self: Menu): Menu
@@ -30,12 +27,11 @@ local Screen = Device.screen
 --- @field focused_path any
 --- @field inner_dimen any
 --- @field on_return_callback fun()|nil
-local NotificationView = MenuCustom:extend {
+local NotificationView = MangaList:extend {
   name = "notification_view",
   is_enable_shortcut = false,
   is_popout = false,
-  title = _("Notification"),
-  with_context_menu = true,
+  title = _("Notifications"),
 
   notifications = nil,
   on_return_callback = nil
@@ -43,65 +39,78 @@ local NotificationView = MenuCustom:extend {
 
 function NotificationView:init()
   self.mangas = self.mangas or {}
-
-  self.title_bar_left_icon = "appbar.pokeball"
-  self.onLeftButtonTap = function()
-    local response = Backend.clearNotifications()
-    if response.type == 'ERROR' then
-      ErrorDialog:show(response.message)
-
-      return
-    end
-
-    UIManager:show(InfoMessage:new {
-      text = _("Cleared all notifications!")
-    })
-
-    self.notifications = {}
-    self:updateItems()
-  end
-
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
-
+  self.notifications = self.notifications or {}
   local page = self.page
-  Menu.init(self)
-  MenuCustom.init(self)
+  MangaList.init(self)
   self.page = page
-
-  -- self:updateItems()
+  self:updateItems()
 end
 
---- @param select_number number|nil
----@param no_recalculate_dimen boolean|nil
-function NotificationView:updateItems(select_number, no_recalculate_dimen)
+function NotificationView:clearAll()
+  local response = Backend.clearNotifications()
+  if response.type == 'ERROR' then
+    ErrorDialog:show(response.message)
+    return
+  end
+  UIManager:show(InfoMessage:new {
+    text = _("Cleared all notifications!")
+  })
+  self.notifications = {}
+  self:updateItems()
+end
+
+function NotificationView:barButtons()
+  if #self.notifications == 0 then
+    return {}
+  end
+  return {
+    Style.textButton {
+      text = _("CLEAR ALL"),
+      width = Style.px(200),
+      height = Style.BUTTON,
+      size = 22,
+      on_tap = function()
+        UIManager:show(ConfirmBox:new {
+          text = _("Clear all notifications?"),
+          ok_text = _("Clear all"),
+          ok_callback = function() self:clearAll() end,
+        })
+      end,
+    },
+  }
+end
+
+function NotificationView:updateItems()
   if #self.notifications > 0 then
     local item_table = {}
     for __, notify in ipairs(self.notifications) do
+      local chapter = _("Ch.") .. " " .. (notify.chapter_number or "?")
+      if notify.chapter_title and notify.chapter_title ~= "" then
+        chapter = chapter .. " \u{00B7} " .. notify.chapter_title
+      end
       table.insert(item_table, {
         notify = notify,
         text = notify.manga_title,
-        post_text = "Ch." .. (notify.chapter_number or "unknown") .. ": " .. notify.chapter_title,
-        manga_cover = notify.manga_cover,
+        title = notify.manga_title,
+        sub = chapter,
+        tag = _("NEW"),
+        tag_dark = true,
+        cover = notify.manga_cover,
+        show_cover = true,
       })
     end
     self.item_table = item_table
-    self.multilines_show_more_text = false
-    self.items_per_page = nil
   else
     self.item_table = self:generateEmptyViewItemTable()
-    self.multilines_show_more_text = true
-    self.items_per_page = 1
   end
-
-  MenuCustom.updateItems(self, MenuItemCover, select_number, no_recalculate_dimen)
+  MangaList.updateItems(self)
 end
 
 --- @private
 function NotificationView:generateEmptyViewItemTable()
   return {
     {
-      text = _("No notification"),
+      text = _("No new chapters.") .. "\n" .. _("New chapters of manga in your library show up here."),
       dim = true,
       select_enabled = false,
     }
@@ -163,7 +172,7 @@ function NotificationView:onMenuHold(item)
     ok_callback = function()
       UIManager:close(confirm_dialog)
 
-      local response = Backend.removeNotification(item.id)
+      local response = Backend.removeNotification(item.notify.id)
       if response.type == 'ERROR' then
         ErrorDialog:show(response.message)
 
@@ -177,7 +186,7 @@ function NotificationView:onMenuHold(item)
         return
       end
 
-      self.notifications = response.body
+      self.notifications = response_n.body
       self:updateItems()
     end,
     cancel_callback = function()

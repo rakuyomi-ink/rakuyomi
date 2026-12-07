@@ -3,7 +3,7 @@ local Blitbuffer = require("ffi/blitbuffer")
 local ReadHistory = require("readhistory")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
-local ConfirmBox = require("ui/widget/confirmbox")
+local ConfirmBox = require("widgets/MangaConfirm")
 local Event = require("ui/event")
 local Trapper = require("ui/trapper")
 local logger = require("logger")
@@ -175,6 +175,23 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
   eventListener.onCloseWidget = function()
     self:onReaderUiCloseWidget()
   end
+
+  -- "‹ Chapters" and "Next chapter ›" on the last page of the chapter.
+  local end_bar = require("ChapterEndBar").attach(ui, {
+    on_chapters = function()
+      self:onReturn()
+    end,
+    on_next = function()
+      if self.is_showing and self.on_end_of_book_callback then
+        -- Same as paging past the last page: marks it read, opens the next.
+        self.on_end_of_book_callback(false)
+      end
+    end,
+  })
+  -- The bar is laid out for the screen size: lay it out again on rotation.
+  eventListener.onSetDimensions = function()
+    end_bar.layout()
+  end
   eventListener.onSetRakuViewMode = function()
     self.viewer = ui.document.configurable.rakuyomi_view_mode
 
@@ -270,9 +287,14 @@ function MangaReader:closeReaderUi(done_callback)
       FileManager:showFiles()
     end
 
-    (done_callback or function() end)()
+    -- Show rakuyomi's screen one moment later, once other plugins have
+    -- reacted to the book closing (SimpleUI puts its home screen back then):
+    -- shown before them, it would end up underneath.
+    UIManager:nextTick(function()
+      (done_callback or function() end)()
 
-    MangaReader:clean()
+      MangaReader:clean()
+    end)
   end)
 end
 
@@ -448,7 +470,7 @@ Options: Default (follow source), RTL (right-to-left for Japanese manga), LTR (l
           name_text_hold_callback = function()
             local dialog
 
-            local ButtonDialog = require("ui/widget/buttondialog")
+            local ButtonDialog = require("widgets/MangaMenu")
             local current = G_reader_settings:readSetting('rakuyomi_global_viewer')
 
             local buttons = {
@@ -717,6 +739,12 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
           self.menu_extend = MangaReaderExtend:create {
             chapter = manga_reader.chapter,
             position = show_toolbar_extend == 'top' and 'top' or 'bottom',
+            on_chapters_callback = function()
+              -- Close this settings menu, then leave the chapter as
+              -- "Go back to Rakuyomi" does.
+              self.ui:handleEvent(Event:new("CloseConfigMenu"))
+              manga_reader:onReturn()
+            end,
             on_prev_callback = manga_reader.on_beginning_of_book_callback,
             on_next_callback = function()
               manga_reader.on_end_of_book_callback(true)

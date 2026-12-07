@@ -1,22 +1,28 @@
 local FrameContainer = require("ui/widget/container/framecontainer")
-local IconButton = require("ui/widget/iconbutton")
-local Button = require("ui/widget/button")
+local Geom = require("ui/geometry")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local VerticalGroup = require("ui/widget/verticalgroup")
-local LineWidget = require("ui/widget/linewidget")
-local Geom = require("ui/geometry")
 local Device = require("device")
-local Size = require("ui/size")
+local _ = require("gettext+")
 local getChapterDisplayName = require("utils/getChapterDisplayName")
 
-local DGENERIC_ICON_SIZE = G_defaults:readSetting("DGENERIC_ICON_SIZE")
-local Screen = Device.screen
+local Style = require("widgets/MangaStyle")
 
+local Screen = Device.screen
+local px = Style.px
+
+--- Rakuyomi's chapter bar, shown with KOReader's bottom (or top) settings
+--- menu while reading a chapter:
+---   [ CHAPTERS ] [ ‹ PREV ] [  Chapter name  ] [ NEXT › ]
+--- CHAPTERS leaves the chapter for the chapter list; tapping the name
+--- opens the chapter picker.
+---
 --- @class MangaReaderExtend
 --- @field new any
 --- @field chapter Chapter
 --- @field position "top"|"bottom" Where to render the toolbar.
+--- @field on_chapters_callback fun(): nil
 --- @field on_prev_callback fun(): nil
 --- @field on_next_callback fun(): nil
 --- @field on_chapter_name_callback fun(): nil
@@ -28,6 +34,7 @@ local MangaReaderExtend = FrameContainer:extend {
 --- @class MangaReaderExtendOpenOptions OpenOptions
 --- @field chapter Chapter
 --- @field position "top"|"bottom"
+--- @field on_chapters_callback fun(): nil
 --- @field on_prev_callback fun(): nil
 --- @field on_next_callback fun(): nil
 --- @field on_chapter_name_callback fun(): nil
@@ -36,82 +43,67 @@ function MangaReaderExtend:create(opts)
   return MangaReaderExtend:new {
     chapter = opts.chapter,
     position = opts.position,
+    on_chapters_callback = opts.on_chapters_callback,
     on_prev_callback = opts.on_prev_callback,
     on_next_callback = opts.on_next_callback,
     on_chapter_name_callback = opts.on_chapter_name_callback
   }
 end
 
+local BUTTON_H = px(76)
+
 function MangaReaderExtend:init()
-  local icon_size = Screen:scaleBySize(DGENERIC_ICON_SIZE)
-  local bar_height = icon_size + 2 * Size.padding.default
-  local button_padding = Screen:scaleBySize(5)
-  local is_top = self.position == "top"
+  local width = Screen:getWidth()
+  local inner_w = width - 2 * Style.MARGIN
+  local gap = Style.GAP
+  local chapters_w, prev_w, next_w = px(230), px(160), px(160)
+  local name_w = math.max(px(120), inner_w - chapters_w - prev_w - next_w - 3 * gap)
 
-  local prev_button = IconButton:new {
-    icon = "chevron.first",
-    width = icon_size,
-    height = icon_size,
-    padding = button_padding,
-    callback = self.on_prev_callback,
-    show_parent = self,
-  }
-
-  local next_button = IconButton:new {
-    icon = "chevron.last",
-    width = icon_size,
-    height = icon_size,
-    padding = button_padding,
-    callback = self.on_next_callback,
-    show_parent = self,
-  }
-
-  local chapter_name = getChapterDisplayName(self.chapter)
-  local available_width = Screen:getWidth()
-  local prev_width = prev_button:getSize().w
-  local next_width = next_button:getSize().w
-  local min_spacing = Screen:scaleBySize(4)
-  local label_max_width = available_width - prev_width - next_width - min_spacing * 2
-
-  local chapter_label = Button:new {
-    text = chapter_name,
-    max_width = label_max_width,
-    avoid_text_truncation = false,
-    bordersize = 0,
-    padding_h = Screen:scaleBySize(10),
-    padding_v = 0,
-    text_font_size = 18,
-    text_font_bold = false,
-    enabled = true,
-    callback = self.on_chapter_name_callback,
-  }
-
-  local label_width = chapter_label:getSize().w
-  local spacing_width = math.max(min_spacing, math.floor((available_width - prev_width - next_width - label_width) / 2))
-
-  local separator = LineWidget:new {
-    dimen = Geom:new {
-      w = available_width,
-      h = Size.line.thick,
-    },
-  }
-
-  local toolbar = HorizontalGroup:new {
-    align = "center",
-    prev_button,
-    HorizontalSpan:new { width = spacing_width },
-    chapter_label,
-    HorizontalSpan:new { width = spacing_width },
-    next_button,
-  }
-
-  self.dimen = Geom:new { x = 0, y = 0, w = available_width, h = bar_height + Size.line.thick }
-
-  if is_top then
-    table.insert(self, VerticalGroup:new { toolbar, separator })
-  else
-    table.insert(self, VerticalGroup:new { separator, toolbar })
+  local function button(text, w, on_tap, dark, border)
+    return Style.textButton {
+      text = text,
+      width = w,
+      height = BUTTON_H,
+      size = 22,
+      border = border or px(4),
+      dark = dark,
+      on_tap = on_tap,
+    }
   end
+
+  local row = HorizontalGroup:new {
+    align = "center",
+    button(_("CHAPTERS"), chapters_w, self.on_chapters_callback, true),
+    HorizontalSpan:new { width = gap },
+    button("\u{2039} " .. _("PREV"), prev_w, self.on_prev_callback),
+    HorizontalSpan:new { width = gap },
+    button(self.chapter and getChapterDisplayName(self.chapter) or "", name_w, self.on_chapter_name_callback, false, px(2)),
+    HorizontalSpan:new { width = gap },
+    button(_("NEXT") .. " \u{203A}", next_w, self.on_next_callback),
+  }
+
+  local padded = FrameContainer:new {
+    bordersize = 0,
+    background = Style.PAPER,
+    padding = 0,
+    padding_top = px(14),
+    padding_bottom = px(14),
+    padding_left = Style.MARGIN,
+    padding_right = Style.MARGIN,
+    margin = 0,
+    row,
+  }
+  local rule = Style.rule(width, Style.RULE)
+
+  local content
+  if self.position == "top" then
+    content = VerticalGroup:new { padded, rule }
+  else
+    content = VerticalGroup:new { rule, padded }
+  end
+  local size = content:getSize()
+  self.dimen = Geom:new { x = 0, y = 0, w = size.w, h = size.h }
+  table.insert(self, content)
 end
 
 return MangaReaderExtend

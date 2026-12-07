@@ -115,6 +115,8 @@ function CustomDialog:init(sel)
     dimen = Screen:getSize(),
     self.movable,
   }
+  -- The manga look: square corners, thick frame, hard shadow.
+  require("widgets/MangaStyle").stylePopup(self)
 end
 
 return CustomDialog

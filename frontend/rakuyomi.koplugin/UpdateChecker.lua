@@ -1,6 +1,6 @@
-local ButtonDialog = require("ui/widget/buttondialog")
+local ButtonDialog = require("widgets/MangaMenu")
 local UIManager = require("ui/uimanager")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local NetworkMgr = require("ui/network/manager")
 local Trapper = require("ui/trapper")
 local _ = require("gettext+")
@@ -12,7 +12,21 @@ local LoadingDialog = require("LoadingDialog")
 
 local UpdateChecker = {}
 
+-- This fork's releases. The server's updater only knows BaconDroid's
+-- releases, and installing one would replace this build's redesign, so this
+-- build does not update itself.
+local FORK_RELEASES = "github.com/Shriyashzzz/rakuyomi/releases"
+
 function UpdateChecker:checkForUpdates()
+  UIManager:show(InfoMessage:new {
+    text = _("This is a custom build of rakuyomi with the manga redesign.") .. "\n\n"
+      .. _("It does not update itself, so the standard rakuyomi cannot replace it.") .. "\n\n"
+      .. _("New versions:") .. " " .. FORK_RELEASES,
+  })
+end
+
+--- The standard update check, kept for when this build can update from its own releases.
+function UpdateChecker:checkForUpdatesFromServer()
   beforeWifi(function()
     self:_checkForUpdates()
   end)

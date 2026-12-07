@@ -1,6 +1,6 @@
 local rapidjson = require("rapidjson")
 local ChapterListing = require("ChapterListing")
-local LibraryView = require("LibraryView")
+local MangaHome = require("MangaHome")
 local Backend = require("Backend")
 local Trapper = require("ui/trapper")
 
@@ -109,7 +109,7 @@ function Shared:openChapterListingFromFile(filepath, hideTopClose)
 
   Trapper:wrap(function()
     ChapterListing:fetchAndShow(manga, function()
-      LibraryView:fetchAndShow(nil, nil, {
+      MangaHome.open({
         hideTopClose = hideTopClose,
         focus_manga_id = focus_manga_id,
         focus_manga_source_id = focus_manga_source_id,

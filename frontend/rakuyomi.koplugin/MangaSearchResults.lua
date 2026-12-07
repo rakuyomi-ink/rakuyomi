@@ -1,7 +1,6 @@
-local ButtonDialog = require("ui/widget/buttondialog")
+local ButtonDialog = require("widgets/MangaMenu")
 local UIManager = require("ui/uimanager")
-local Screen = require("device").screen
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local _ = require("gettext+")
 local addToPlaylist = require("handlers/addToPlaylist")
 local setReadingStatus = require("handlers/setReadingStatus")
@@ -9,10 +8,8 @@ local NetworkMgr = require("ui/network/manager")
 
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
-local Menu = require("widgets/Menu")
-local MenuCustom = require("patch/MenuCustom")
-local MenuItemCover = require("patch/MenuItemCover")
-local MenuItemGrid = require("patch/MenuItemGrid")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
 local LoadingDialog = require("LoadingDialog")
 local ChapterListing = require("ChapterListing")
 local Testing = require("testing")
@@ -25,12 +22,11 @@ local format_languages = require("utils/formatLanguages")
 --- @class MangaSearchResults: { [any]: any }
 --- @field results Manga[]
 --- @field on_return_callback fun(): nil
-local MangaSearchResults = MenuCustom:extend {
+local MangaSearchResults = MangaList:extend {
   name = "manga_search_results",
   is_enable_shortcut = false,
   is_popout = false,
   title = _("Search results..."),
-  with_context_menu = true,
 
   -- list of mangas
   results = nil,
@@ -45,53 +41,81 @@ local MangaSearchResults = MenuCustom:extend {
 
 function MangaSearchResults:init()
   local results = self.results or {}
-  local settings_response = Backend.getSettings()
-  self.search_view_mode = (settings_response.type ~= 'ERROR' and settings_response.body.search_view_mode) or "base"
-
-  self.title_bar_left_icon = "column.two"
-  self.onLeftButtonTap = function()
-    self:cycleViewMode()
-  end
-
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
   local page = self.page
-  Menu.init(self)
+  MangaList.init(self)
   self.page = page
 
   -- see `ChapterListing` for an explanation on this
-  -- FIXME we could refactor this into a single class
   self.paths = { 0 }
   self.on_return_callback = nil
   self.results = results
   self:updateItems()
 end
 
-function MangaSearchResults:cycleViewMode()
-  local modes = { "base", "cover", "grid" }
-  local next_mode = "base"
-  for i, mode in ipairs(modes) do
-    if mode == self.search_view_mode then
-      next_mode = modes[(i % #modes) + 1]
-      break
-    end
+function MangaSearchResults:barLabel()
+  if self.search_text and self.search_text ~= "" then
+    return "\u{201C}" .. self.search_text .. "\u{201D}"
   end
-  self.search_view_mode = next_mode
-  local settings_response = Backend.getSettings()
-  if settings_response.type ~= 'ERROR' then
-    settings_response.body.search_view_mode = next_mode
-    Backend.setSettings(settings_response.body)
-  end
-  self:updateItems()
-  Testing:emitEvent("search_view_mode_changed", { mode = next_mode })
+  return _("Search results")
 end
 
-function MangaSearchResults:_recalculateDimen(flag)
-  if self.search_view_mode ~= "base" then
-    MenuCustom._recalculateDimen(self, flag)
-  else
-    Menu._recalculateDimen(self, flag)
+function MangaSearchResults:barButtons()
+  return {
+    Style.iconButton { icon = "appbar.search", on_tap = function() self:searchAgain() end },
+  }
+end
+
+--- Asks for new search text and shows its results in place of these.
+function MangaSearchResults:searchAgain()
+  local InputDialog = require("ui/widget/inputdialog")
+  local dialog
+  dialog = InputDialog:new {
+    title = _("Search manga"),
+    input = self.search_text or "",
+    buttons = { {
+      {
+        text = _("Cancel"),
+        id = "close",
+        callback = function() UIManager:close(dialog) end,
+      },
+      {
+        text = _("Search"),
+        is_enter_default = true,
+        callback = function()
+          local text = dialog:getInputText()
+          UIManager:close(dialog)
+          if not text or text:match("^%s*$") then
+            return
+          end
+          local on_return = self.on_return_callback
+          Trapper:wrap(function()
+            if MangaSearchResults:searchAndShow(text, self.exclude, on_return) then
+              UIManager:close(self)
+            end
+          end)
+        end,
+      },
+    } },
+  }
+  UIManager:show(dialog)
+  dialog:onShowKeyboard()
+end
+
+--- A row's right side: ADD, or IN LIBRARY to remove it again.
+function MangaSearchResults:buildRow(item, inner_w)
+  local manga = item.manga
+  if not manga or manga.callback then
+    return MangaList.buildRow(self, item, inner_w)
   end
+  return MangaList.buildRow(self, item, inner_w, Style.textButton {
+    text = manga.in_library and _("IN LIBRARY") or _("+ ADD"),
+    width = Style.px(190),
+    height = Style.px(72),
+    size = 22,
+    border = Style.px(4),
+    dark = not manga.in_library,
+    on_tap = function() self:toggleLibrary(manga) end,
+  })
 end
 
 function MangaSearchResults:onClose()
@@ -105,31 +129,13 @@ end
 --- @private
 function MangaSearchResults:updateItems()
   self.item_table = self:generateItemTableFromSearchResults(self.results)
-
-  if #self.item_table > 0 then
-    self.multilines_show_more_text = false
-    self.single_line = true
-    self.items_per_page = nil
-  else
-    self.multilines_show_more_text = true
-    self.single_line = false
-    self.items_per_page = 1
+  if #self.item_table == 0 then
+    self.item_table = { {
+      text = _("No manga found.") .. "\n" .. _("Try another spelling, or search more sources."),
+      select_enabled = false,
+    } }
   end
-
-  local mode = self.search_view_mode
-  local MenuItemChoice = MenuItemCover
-  if mode == "grid" then
-    MenuItemChoice = MenuItemGrid
-    self.grid_columns = G_reader_settings:readSetting("rakuyomi_grid_columns") or 3
-  else
-    self.grid_columns = nil
-  end
-
-  if mode ~= "base" then
-    MenuCustom.updateItems(self, MenuItemChoice)
-  else
-    Menu.updateItems(self)
-  end
+  MangaList.updateItems(self)
 end
 
 --- Generates the item table for displaying the search results.
@@ -138,7 +144,6 @@ end
 --- @return table
 function MangaSearchResults:generateItemTableFromSearchResults(results)
   local item_table = {}
-  local is_cover = self.search_view_mode == "cover"
 
   for __, manga in ipairs(results) do
     local mandatory_parts = {}
@@ -162,18 +167,30 @@ function MangaSearchResults:generateItemTableFromSearchResults(results)
       source_text = source_text .. " (" .. languages_text .. ")"
     end
 
+    local sub_parts = { source_text }
+    if manga.last_read then
+      table.insert(sub_parts, _("read") .. " " .. calcLastReadText(manga.last_read))
+    end
+    if manga.unread_chapters_count ~= nil and manga.unread_chapters_count > 0 then
+      table.insert(sub_parts, manga.unread_chapters_count .. " " .. _("unread"))
+    end
+
     table.insert(item_table, {
       manga = manga,
       text = manga.title,
-      post_text = is_cover and mandatory or source_text,
-      manga_cover = self.search_view_mode ~= "base" and manga.manga_cover or nil,
-      mandatory = not is_cover and mandatory or nil,
+      post_text = source_text,
+      mandatory = mandatory,
+      title = manga.title,
+      sub = table.concat(sub_parts, " \u{00B7} "),
+      cover = manga.manga_cover,
+      show_cover = true,
     })
   end
 
   if self.has_next_page then
     table.insert(item_table, {
       text = "(" .. _("Next page") .. " " .. (self.result_page + 1) .. ")",
+      title = _("Load more results") .. " \u{203A}",
       manga = {
         callback = function()
           self:loadNextPage()
@@ -357,6 +374,64 @@ function MangaSearchResults:onPrimaryMenuChoice(item)
   end)
 end
 
+--- Adds the manga to your library, or removes it if it is there.
+--- @param manga Manga
+function MangaSearchResults:toggleLibrary(manga)
+  Trapper:wrap(function()
+    --- @type ErrorResponse
+    local err
+    if manga.in_library then
+      err = Backend.removeMangaFromLibrary(manga.source.id, manga.id)
+    else
+      err = Backend.addMangaToLibrary(manga.source.id, manga.id)
+    end
+
+    if err.type == 'ERROR' then
+      ErrorDialog:show(err.message)
+
+      return
+    end
+
+    local added = manga.in_library
+    manga.in_library = not added
+
+    if manga.in_library and Backend.getSettings().body.library_view_mode ~= 'base' then
+      if NetworkMgr:isConnected() then
+        local cancel_id = Backend.createCancelId()
+        local response, cancelled = LoadingDialog:showAndRun(
+          _("Refreshing details..."),
+          function() return Backend.refreshMangaDetails(cancel_id, manga.source.id, manga.id) end,
+          function()
+            Backend.cancel(cancel_id)
+
+            local cancelledMessage = InfoMessage:new {
+              text = _("Refresh details cancelled."),
+            }
+            UIManager:show(cancelledMessage)
+          end
+        )
+
+        if cancelled then
+          return false
+        end
+
+        if response.type == 'ERROR' then
+          ErrorDialog:show(response.message)
+
+          return false
+        end
+      end
+    end
+
+    self:updateItems()
+
+    Testing:emitEvent(added and "manga_removed_from_library" or "manga_added_to_library", {
+      source_id = manga.source.id,
+      manga_id = manga.id,
+    })
+  end)
+end
+
 --- @private
 function MangaSearchResults:onContextMenuChoice(item)
   if item.manga and item.manga.callback then
@@ -380,66 +455,13 @@ function MangaSearchResults:onContextMenuChoice(item)
         end,
         callback = function()
           UIManager:close(dialog)
-
-          Trapper:wrap(function()
-            --- @type ErrorResponse
-            local err
-            if manga.in_library then
-              err = Backend.removeMangaFromLibrary(manga.source.id, manga.id)
-            else
-              err = Backend.addMangaToLibrary(manga.source.id, manga.id)
-            end
-
-            if err.type == 'ERROR' then
-              ErrorDialog:show(err.message)
-
-              return
-            end
-
-            local added = manga.in_library
-            manga.in_library = not added
-
-            if manga.in_library and Backend.getSettings().body.library_view_mode ~= 'base' then
-              if NetworkMgr:isConnected() then
-                local cancel_id = Backend.createCancelId()
-                local response, cancelled = LoadingDialog:showAndRun(
-                  _("Refreshing details..."),
-                  function() return Backend.refreshMangaDetails(cancel_id, manga.source.id, manga.id) end,
-                  function()
-                    Backend.cancel(cancel_id)
-
-                    local cancelledMessage = InfoMessage:new {
-                      text = _("Refresh details cancelled."),
-                    }
-                    UIManager:show(cancelledMessage)
-                  end
-                )
-
-                if cancelled then
-                  return false
-                end
-
-                if response.type == 'ERROR' then
-                  ErrorDialog:show(response.message)
-
-                  return false
-                end
-              end
-            end
-
-            self:updateItems()
-
-            Testing:emitEvent(added and "manga_removed_from_library" or "manga_added_to_library", {
-              source_id = manga.source.id,
-              manga_id = manga.id,
-            })
-          end)
+          self:toggleLibrary(manga)
         end
       },
     },
     {
       {
-        text = Icons.FA_PLUS .. " " .. _("Add to Playlist"),
+        text = Icons.FA_PLUS .. " " .. _("Add to Category"),
         callback = function()
           UIManager:close(dialog)
           addToPlaylist(manga)

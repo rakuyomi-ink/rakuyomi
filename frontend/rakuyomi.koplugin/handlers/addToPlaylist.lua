@@ -1,7 +1,7 @@
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
 local UIManager = require("ui/uimanager")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local _ = require("gettext+")
 local PlaylistDialog = require("PlaylistDialog")
 

@@ -1,29 +1,24 @@
 local Blitbuffer = require("ffi/blitbuffer")
-local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
 local Font = require("ui/font")
 local FocusManager = require("widgets/FocusManagerWithTopZone")
 local FrameContainer = require("ui/widget/container/framecontainer")
-local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
-local ImageWidget = require("ui/widget/imagewidget")
 local ScrollTextWidget = require("ui/widget/scrolltextwidget")
 local TextViewer = require("ui/widget/textviewer")
 local ProgressWidget = require("ui/widget/progresswidget")
 local Size = require("ui/size")
 local TextBoxWidget = require("ui/widget/textboxwidget")
-local TextWidget = require("ui/widget/textwidget")
-local TitleBar = require("ui/widget/titlebar")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
-local VerticalSpan = require("ui/widget/verticalspan")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local Trapper = require("ui/trapper")
 local _ = require("gettext+")
 local NetworkMgr = require("ui/network/manager")
 local Screen = Device.screen
+local Style = require("widgets/MangaStyle")
 local T = require("ffi/util").template
 
 local LoadingDialog = require("LoadingDialog")
@@ -111,279 +106,143 @@ function MangaInfoWidget:init()
   self.dithered = true
 end
 
+--- Opens this manga's chapter list, as the old ☰ button did.
+function MangaInfoWidget:openChapters()
+  local raw_manga = self.raw_manga
+  local on_return_callback = self.on_return_callback
+  local ChapterListing = require("ChapterListing")
+  Trapper:wrap(function()
+    local onReturnCallback = function()
+      Trapper:wrap(function()
+        self:fetchAndShow(raw_manga, on_return_callback)
+      end)
+    end
+    if ChapterListing:fetchAndShow(raw_manga, onReturnCallback, true) then
+      self:onClose(false)
+    end
+  end)
+end
+
+--- One framed box of the facts row: a small grey label over a bold value.
+local function factBox(label, value, w)
+  local inner_w = w - 2 * Style.px(4) - 2 * Style.px(10)
+  return FrameContainer:new {
+    bordersize = Style.px(4),
+    color = Style.INK,
+    background = Style.PAPER,
+    padding = Style.px(10),
+    margin = 0,
+    VerticalGroup:new {
+      align = "left",
+      Style.text { text = label, size = 20, bold = true, color = Style.SUBTLE, max_width = inner_w },
+      Style.vspace(Style.px(4)),
+      Style.text { text = value, size = 26, bold = true, max_width = inner_w },
+    },
+  }
+end
+
+--- The page in the manga look: title bar, cover and facts, then the
+--- description filling the rest of the screen.
 --- @param manga MManga
 function MangaInfoWidget:getStatusContent(width, manga)
-  local title_bar = TitleBar:new {
+  local height = Screen:getHeight()
+  local margin = Style.MARGIN
+  local inner_w = width - 2 * margin
+  local px = Style.px
+
+  local bar = Style.titleBar {
     width = width,
-    bottom_v_padding = 0,
-    close_callback = function() self:onClose() end,
-    with_bottom_line = true,
-    left_icon = "appbar.menu",
-    left_icon_tap_callback = function()
-      local raw_manga = self.raw_manga
-      local on_return_callback = self.on_return_callback
-
-      local ChapterListing = require("ChapterListing")
-      Trapper:wrap(function()
-        local onReturnCallback = function()
-          Trapper:wrap(function()
-            self:fetchAndShow(raw_manga, on_return_callback)
-          end)
-        end
-        if ChapterListing:fetchAndShow(raw_manga, onReturnCallback, true) then
-          self:onClose(false)
-        end
-      end)
-    end,
-    show_parent = self,
+    label = _("Details"),
+    on_back = function() self:onClose() end,
+    buttons = {
+      Style.textButton {
+        text = _("CHAPTERS"),
+        width = px(220),
+        height = Style.BUTTON,
+        size = 22,
+        dark = true,
+        on_tap = function() self:openChapters() end,
+      },
+    },
   }
-  local content = VerticalGroup:new {
+
+  -- Cover and the facts about the manga beside it.
+  local landscape = Screen:getScreenMode() == "landscape"
+  local cover_w = landscape and px(150) or px(210)
+  local cover_h = math.floor(cover_w * 1.45)
+  local text_w = inner_w - cover_w - px(26)
+
+  -- The title wraps, up to about half the cover's height, then ends in "…".
+  local title_max_h = math.floor(cover_h * 0.45)
+  local title = TextBoxWidget:new { text = manga.title or "", face = Style.face(34, true), width = text_w }
+  if title:getSize().h > title_max_h then
+    title:free()
+    title = TextBoxWidget:new {
+      text = manga.title or "",
+      face = Style.face(34, true),
+      width = text_w,
+      height = title_max_h,
+      height_adjust = true,
+      height_overflow_show_ellipsis = true,
+    }
+  end
+  local info = VerticalGroup:new {
     align = "left",
-    title_bar,
-    self:genBookInfoGroup(manga),
-    self:genHeader(_("Statistics")),
-    self:genStatisticsGroup(width, manga),
-    self:genHeader(_("Description")),
-    self:genSummaryGroup(width, manga),
-    -- self:genHeader(_("Book")),
+    title,
+    Style.vspace(px(10)),
   }
-  return content
-end
-
-function MangaInfoWidget:genHeader(title)
-  local header_title = TextWidget:new {
-    text = title,
-    face = self.medium_font_face,
-    fgcolor = Blitbuffer.COLOR_GRAY_9,
-  }
-
-  local padding_span = HorizontalSpan:new { width = self.padding }
-  local span_top, span_bottom
-  if Screen:getScreenMode() == "landscape" then
-    span_top = VerticalSpan:new { width = Size.span.horizontal_default }
-    span_bottom = VerticalSpan:new { width = Size.span.horizontal_default }
-  else
-    span_top = VerticalSpan:new { width = Size.item.height_default }
-    span_bottom = VerticalSpan:new { width = Size.span.vertical_large }
+  local people = {}
+  if manga.author and manga.author ~= "" then table.insert(people, manga.author) end
+  if manga.artist and manga.artist ~= "" and manga.artist ~= manga.author then table.insert(people, manga.artist) end
+  if #people > 0 then
+    table.insert(info, Style.text { text = table.concat(people, " · "), size = 24, color = Style.SUBTLE, max_width = text_w })
+    table.insert(info, Style.vspace(px(8)))
+  end
+  if manga.tags ~= nil and #manga.tags > 0 then
+    table.insert(info, Style.text { text = table.concat(manga.tags, " · "), size = 22, color = Style.SUBTLE, max_width = text_w })
+    table.insert(info, Style.vspace(px(14)))
   end
 
-  return VerticalGroup:new {
-    span_top,
-    HorizontalGroup:new {
-      align = "center",
-      padding_span,
-      header_title,
-      padding_span,
-    },
-    span_bottom,
-  }
-end
-
---- @param manga MManga
-function MangaInfoWidget:genBookInfoGroup(manga)
-  local screen_width = Screen:getWidth()
-  local split_span_width = math.floor(screen_width * 0.05)
-
-  local img_width, img_height
-  if Screen:getScreenMode() == "landscape" then
-    img_width = Screen:scaleBySize(132)
-    img_height = Screen:scaleBySize(184)
-  else
-    img_width = Screen:scaleBySize(132 * 1.5)
-    img_height = Screen:scaleBySize(184 * 1.5)
-  end
-
-  local height = img_height
-  local width = screen_width - split_span_width - img_width
-
-  -- Get a chance to have title and authors rendered with alternate
-  -- title
-  local book_meta_info_group = VerticalGroup:new {
-    align = "center",
-    VerticalSpan:new { width = height * 0.2 },
-    TextBoxWidget:new {
-      text = manga.title,
-      -- lang = lang,
-      width = width,
-      face = self.medium_font_face,
-      alignment = "center",
-    },
-
-  }
-  -- author
-  if manga.author ~= nil then
-    local text_author = TextBoxWidget:new {
-      text = manga.author,
-      -- lang = lang,
-      face = self.small_font_face,
-      width = width,
-      alignment = "center",
-    }
-    table.insert(book_meta_info_group,
-      CenterContainer:new {
-        dimen = Geom:new { w = width, h = text_author:getSize().h },
-        text_author
-      }
-    )
-  end
-  -- artist
-  if manga.artist ~= nil then
-    local text_artist = TextBoxWidget:new {
-      text = manga.artist,
-      -- lang = lang,
-      face = self.small_font_face,
-      width = width,
-      alignment = "center",
-    }
-    table.insert(book_meta_info_group,
-      CenterContainer:new {
-        dimen = Geom:new { w = width, h = text_artist:getSize().h },
-        text_artist
-      }
-    )
-  end
-  -- progress bar
-  local read_percentage = self.per_read
-  local progress_bar = ProgressWidget:new {
-    width = math.floor(width * 0.7),
-    height = Screen:scaleBySize(10),
-    percentage = read_percentage,
+  local read = self.per_read or 0
+  table.insert(info, Style.text {
+    text = T(_("%1\xE2\x80\xAF% READ"), string.format("%1.f", read * 100)),
+    size = 22,
+    bold = true,
+  })
+  table.insert(info, Style.vspace(px(6)))
+  table.insert(info, ProgressWidget:new {
+    width = text_w,
+    height = px(16),
+    percentage = read,
+    margin_h = 0,
+    margin_v = 0,
+    radius = 0,
+    bordersize = px(3),
+    bordercolor = Style.INK,
+    fillcolor = Style.INK,
     ticks = nil,
     last = nil,
-  }
-  table.insert(book_meta_info_group,
-    CenterContainer:new {
-      dimen = Geom:new { w = width, h = progress_bar:getSize().h },
-      progress_bar
-    }
-  )
-  -- complete text
-  local text_complete = TextWidget:new {
-    text = T(_("%1\xE2\x80\xAF% Completed"), string.format("%1.f", read_percentage * 100)),
-    face = self.small_font_face,
-  }
-  table.insert(book_meta_info_group,
-    CenterContainer:new {
-      dimen = Geom:new { w = width, h = text_complete:getSize().h },
-      text_complete
-    }
-  )
-
-  -- tags text
-  if manga.tags ~= nil and #manga.tags > 0 then
-    local tags_text = table.concat(manga.tags, ", ")
-    local text_tags = TextBoxWidget:new {
-      text = "\n" .. tags_text,
-      -- lang = lang,
-      face = self.small_font_face,
-      width = width,
-      alignment = "center",
-    }
-    table.insert(book_meta_info_group,
-      CenterContainer:new {
-        dimen = Geom:new { w = width, h = text_tags:getSize().h },
-        text_tags
-      }
-    )
-  end
-
-  -- last read text
+  })
   if manga.last_read ~= nil then
     local ts = parse_iso8601(manga.last_read)
-    local last_read_str = ts and calcLastReadText(ts) or _("N/A")
-    local text_last_read = TextWidget:new {
-      text = T(_("Last read: %1"), last_read_str),
-      face = self.small_font_face,
-      width = width,
-      alignment = "right",
-    }
-    table.insert(book_meta_info_group,
-      CenterContainer:new {
-        dimen = Geom:new { w = width, h = text_last_read:getSize().h },
-        text_last_read
-      }
-    )
-  end
-
-  -- build the final group
-  local book_info_group = HorizontalGroup:new {
-    align = "top",
-    HorizontalSpan:new { width = split_span_width }
-  }
-  -- thumbnail
-  local thumbnail = manga.url
-  -- local cc = ImageLoader:new {
-  --   callback = function(content)
-  --     thumbnail = RenderImage:fromData(content)
-  --     UIManager:setDirty(nil, "ui", nil, true)
-  --   end
-  -- }
-  -- cc.loadImage(manga.cover_url)
-
-  if thumbnail and thumbnail:sub(1, #"file://") == "file://" then
-    -- Much like BookInfoManager, honor AR here
-    -- local cbb_w, cbb_h = thumbnail:getWidth(), thumbnail:getHeight()
-    -- if cbb_w > img_width or cbb_h > img_height then
-    --   local scale_factor = math.min(img_width / cbb_w, img_height / cbb_h)
-    --   cbb_w = math.min(math.floor(cbb_w * scale_factor) + 1, img_width)
-    --   cbb_h = math.min(math.floor(cbb_h * scale_factor) + 1, img_height)
-    --   thumbnail = RenderImage:scaleBlitBuffer(thumbnail, cbb_w, cbb_h, true)
-    -- end
-    table.insert(book_info_group, ImageWidget:new {
-      file = thumbnail:gsub("^file://", ""),
-      width = img_width,
-      height = img_height,
+    table.insert(info, Style.vspace(px(8)))
+    table.insert(info, Style.text {
+      text = T(_("Last read %1"), ts and calcLastReadText(ts) or _("N/A")),
+      size = 22,
+      color = Style.SUBTLE,
+      max_width = text_w,
     })
   end
 
-  table.insert(book_info_group, CenterContainer:new {
-    dimen = Geom:new { w = width, h = height },
-    book_meta_info_group,
-  })
-
-  return CenterContainer:new {
-    dimen = Geom:new { w = screen_width, h = img_height },
-    book_info_group,
-  }
-end
-
---- @param manga MManga
-function MangaInfoWidget:genStatisticsGroup(width, manga)
-  local height = Screen:scaleBySize(60)
-  local statistics_container = CenterContainer:new {
-    dimen = Geom:new { w = width, h = height },
+  local header = HorizontalGroup:new {
+    align = "top",
+    HorizontalSpan:new { width = margin },
+    Style.cover(manga.url, manga.title, cover_w, cover_h),
+    HorizontalSpan:new { width = px(26) },
+    info,
   }
 
-  local statistics_group = VerticalGroup:new { align = "left" }
-
-  local tile_width = width * (1 / 3)
-  local tile_height = height * (1 / 2)
-
-  local titles_group = HorizontalGroup:new {
-    align = "center",
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = _("Status"),
-        face = self.small_font_face,
-      },
-    },
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = _("NSFW"),
-        face = self.small_font_face,
-      },
-    },
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = _("Last Updated"),
-        face = self.small_font_face,
-      }
-    }
-  }
-
+  -- Status, content rating and last update as three framed boxes.
   local last_updated_text = _("N/A")
   if manga.last_updated then
     local ts = parse_iso8601(manga.last_updated)
@@ -391,37 +250,57 @@ function MangaInfoWidget:genStatisticsGroup(width, manga)
       last_updated_text = calcLastReadText(ts)
     end
   end
-
-  local data_group = HorizontalGroup:new {
-    align = "center",
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = self:getStatus(manga),
-        face = self.medium_font_face,
-      },
-    },
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = self:getNSFW(manga),
-        face = self.medium_font_face,
-      },
-    },
-    CenterContainer:new {
-      dimen = Geom:new { w = tile_width, h = tile_height },
-      TextWidget:new {
-        text = last_updated_text,
-        face = self.medium_font_face,
-      }
-    }
+  local gap = Style.GAP
+  local box_w = math.floor((inner_w - 2 * gap) / 3)
+  local facts = HorizontalGroup:new {
+    align = "top",
+    HorizontalSpan:new { width = margin },
+    factBox(_("STATUS"), self:getStatus(manga), box_w),
+    HorizontalSpan:new { width = gap },
+    factBox(_("CONTENT"), self:getNSFW(manga), box_w),
+    HorizontalSpan:new { width = inner_w - 3 * box_w - gap },
+    factBox(_("UPDATED"), last_updated_text, box_w),
   }
 
-  table.insert(statistics_group, titles_group)
-  table.insert(statistics_group, data_group)
+  local top = VerticalGroup:new {
+    align = "left",
+    bar,
+    Style.vspace(px(26)),
+    header,
+    Style.vspace(px(26)),
+    facts,
+    Style.vspace(px(26)),
+    HorizontalGroup:new {
+      HorizontalSpan:new { width = margin },
+      VerticalGroup:new {
+        align = "left",
+        Style.text { text = _("DESCRIPTION"), size = 24, bold = true },
+        Style.vspace(px(8)),
+        Style.rule(inner_w, Style.RULE),
+        Style.vspace(px(14)),
+      },
+    },
+  }
 
-  table.insert(statistics_container, statistics_group)
-  return statistics_container
+  -- The description takes the rest of the screen and scrolls.
+  local desc_h = math.max(px(160), height - top:getSize().h - px(30))
+  self.input_note = ScrollTextWidget:new {
+    text = manga.description or _("No description."),
+    face = Style.face(26),
+    width = inner_w,
+    height = desc_h,
+    dialog = TextViewer:new {
+      title = _("Description"),
+      text = manga.description
+    },
+    scroll = true,
+    focused = false,
+    parent = self,
+  }
+  table.insert(self.layout, { self.input_note })
+
+  table.insert(top, HorizontalGroup:new { HorizontalSpan:new { width = margin }, self.input_note })
+  return top
 end
 
 --- @param manga MManga
@@ -451,42 +330,6 @@ function MangaInfoWidget:getNSFW(manga)
   end
 
   return "N/A"
-end
-
---- @param manga MManga
-function MangaInfoWidget:genSummaryGroup(width, manga)
-  local height
-  if Screen:getScreenMode() == "landscape" then
-    height = Screen:scaleBySize(80)
-  else
-    height = Screen:scaleBySize(160)
-  end
-
-  local text_padding = Size.padding.default
-  self.input_note = ScrollTextWidget:new {
-    text = manga.description or "N/A",
-    face = self.medium_font_face,
-    width = width - self.padding * 3,
-    height = math.floor(height),
-    dialog = TextViewer:new {
-      title = _("Description"),
-      text = manga.description
-    },
-    scroll = true,
-    bordersize = Size.border.default,
-    focused = false,
-    padding = text_padding,
-    parent = self,
-  }
-  table.insert(self.layout, { self.input_note })
-
-  return VerticalGroup:new {
-    VerticalSpan:new { width = Size.span.vertical_large },
-    CenterContainer:new {
-      dimen = Geom:new { w = width, h = height },
-      self.input_note
-    }
-  }
 end
 
 function MangaInfoWidget:onSwipe(__, ges_ev)

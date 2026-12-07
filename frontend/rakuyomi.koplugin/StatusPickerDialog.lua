@@ -17,7 +17,7 @@ local _ = require("gettext+")
 
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 
 local Screen = Device.screen
 
@@ -88,19 +88,20 @@ end
 local StatusPickerDialog = CustomDialog:extend {}
 
 --- @param manga Manga The manga to assign a reading status to.
-function StatusPickerDialog:fetchAndShow(manga)
+--- @param on_done fun(status)|nil Called after the status was saved.
+function StatusPickerDialog:fetchAndShow(manga, on_done)
   Trapper:wrap(function()
     local response = Backend.getReadingStatuses()
     if response.type == 'ERROR' then
       ErrorDialog:show(response.message)
       return
     end
-    StatusPickerDialog:_buildAndShow(response.body, manga)
+    StatusPickerDialog:_buildAndShow(response.body, manga, on_done)
   end)
 end
 
 --- @private
-function StatusPickerDialog:_buildAndShow(statuses, manga)
+function StatusPickerDialog:_buildAndShow(statuses, manga, on_done)
   local current_dialog
 
   local function on_select_status(status)
@@ -114,6 +115,9 @@ function StatusPickerDialog:_buildAndShow(statuses, manga)
       UIManager:show(InfoMessage:new {
         text = _("Status set to") .. " \"" .. status.name .. "\""
       })
+      if on_done then
+        on_done(status)
+      end
     end)
   end
 

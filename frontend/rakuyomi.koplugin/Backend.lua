@@ -356,7 +356,7 @@ function Backend.getBackend()
     local messages = Backend.drainStartupLog()
     if #messages > 0 then
       local UIManager = require('ui/uimanager')
-      local InfoMessage = require('ui/widget/infomessage')
+      local InfoMessage = require('widgets/MangaNotice')
 
       UIManager:show(InfoMessage:new {
         text = table.concat(messages, "\n\n"),

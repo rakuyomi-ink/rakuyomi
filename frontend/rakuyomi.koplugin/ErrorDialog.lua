@@ -1,5 +1,5 @@
-local InfoMessage = require("ui/widget/infomessage")
-local ConfirmBox = require("ui/widget/confirmbox")
+local InfoMessage = require("widgets/MangaNotice")
+local ConfirmBox = require("widgets/MangaConfirm")
 local UIManager = require("ui/uimanager")
 local _ = require("gettext+")
 

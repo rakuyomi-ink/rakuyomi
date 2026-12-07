@@ -1,4 +1,4 @@
-local ButtonDialog = require("ui/widget/buttondialog")
+local ButtonDialog = require("widgets/MangaMenu")
 local InputDialog = require("ui/widget/inputdialog")
 local UIManager = require("ui/uimanager")
 local Screen = require("device").screen

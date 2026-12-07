@@ -1,5 +1,5 @@
 local UIManager = require("ui/uimanager")
-local ConfirmBox = require("ui/widget/confirmbox")
+local ConfirmBox = require("widgets/MangaConfirm")
 local Screen = require("device").screen
 local Trapper = require("ui/trapper")
 local _ = require("gettext+")

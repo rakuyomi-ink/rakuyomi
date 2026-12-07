@@ -1,18 +1,17 @@
 local BD = require("ui/bidi")
-local ButtonDialog = require("ui/widget/buttondialog")
-local InfoMessage = require("ui/widget/infomessage")
+local ButtonDialog = require("widgets/MangaMenu")
+local InfoMessage = require("widgets/MangaNotice")
 local InputDialog = require("ui/widget/inputdialog")
 local UIManager = require("ui/uimanager")
-local ConfirmBox = require("ui/widget/confirmbox")
+local ConfirmBox = require("widgets/MangaConfirm")
 local Trapper = require("ui/trapper")
-local Screen = require("device").screen
 local logger = require("logger")
 local LoadingDialog = require("LoadingDialog")
 local ffiutil = require("ffi/util")
 local _ = require("gettext+")
-local IconButton = require("ui/widget/iconbutton")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
-local Button = require("ui/widget/button")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local VerticalGroup = require("ui/widget/verticalgroup")
 local md5 = require("ffi/sha2").md5
 local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
@@ -24,12 +23,14 @@ local DownloadUnreadChapters = require("jobs/DownloadUnreadChapters")
 local DownloadSpecificChapters = require("jobs/DownloadSpecificChapters")
 local DownloadUnreadChaptersJobDialog = require("DownloadUnreadChaptersJobDialog")
 local Icons = require("Icons")
-local Menu = require("widgets/Menu")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
+local addToPlaylist = require("handlers/addToPlaylist")
+local setReadingStatus = require("handlers/setReadingStatus")
 local ErrorDialog = require("ErrorDialog")
 local MangaReader = require("MangaReader")
 local MangaInfoWidget = require("MangaInfoWidget")
 local CheckboxDialog = require("CheckboxDialog")
-local titleBarTextButtonHeight = require("widgets/TitleBarButtonHeight")
 local Testing = require("testing")
 local calcLastReadText = require("utils/calcLastReadText")
 local isBeforeChapter = require("utils/isBeforeChapter")
@@ -41,9 +42,6 @@ local TrackingMenu = require("TrackingMenu")
 local findNextChapter = require("chapters/findNextChapter")
 local findPreviousChapter = require("chapters/findPreviousChapter")
 
-local DGENERIC_ICON_SIZE = G_defaults:readSetting("DGENERIC_ICON_SIZE")
-local Font = require("ui/font")
-local SMALL_FONT_FACE = Font:getFace("smallffont")
 
 --- @class ChapterListing : { [any]: any }
 --- @field manga Manga
@@ -52,12 +50,13 @@ local SMALL_FONT_FACE = Font:getFace("smallffont")
 --- @field langs BaseOption[]
 --- @field chapter_sorting_mode ChapterSortingMode
 --- @field preload_jobs {[string]: DownloadChapter}
-local ChapterListing = Menu:extend {
+local ChapterListing = MangaList:extend {
   name = "chapter_listing",
   is_enable_shortcut = false,
   is_popout = false,
   title = _("Chapter listing"),
-  align_baselines = true,
+  -- Chapter rows have no cover, so they are shorter than manga rows.
+  row_height = Style.px(118),
 
   -- the manga we're listing
   manga = nil,
@@ -78,18 +77,8 @@ local ChapterListing = Menu:extend {
 }
 
 function ChapterListing:init()
-  self.title_bar_left_icon = "appbar.menu"
-  self.onLeftButtonTap = function()
-    self:openMenu()
-  end
-
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
-
-  -- FIXME `Menu` calls `updateItems()` during init, but we haven't fetched any items yet, as
-  -- we do it in `updateChapterList`. Not sure if there's any downside to it, but here's a notice.
   local page = self.page
-  Menu.init(self)
+  MangaList.init(self)
   self.page = page
 
   self.paths = { 0 }
@@ -175,66 +164,167 @@ function ChapterListing:updateChapterList()
   self:updateItems()
 end
 
+--- The filter button shows how many languages are chosen; drawn with the
+--- rows, so this only remembers the number.
 --- @private
 --- @param count_lang number
 function ChapterListing:patchTitleBar(count_lang)
-  -- custom
-  local left_icon_size_ratio = self.title_bar.left_icon_size_ratio
+  self.count_lang = count_lang
+end
 
-  local left_icon_size = Screen:scaleBySize(DGENERIC_ICON_SIZE * left_icon_size_ratio)
-  local button_padding = Screen:scaleBySize(11)
+-- ---------------------------------------------------------------------------
+-- The redesigned screen
+-- ---------------------------------------------------------------------------
 
-  self.title_bar.left_button = HorizontalGroup:new {
-    align = "top",
-    IconButton:new {
-      icon = "appbar.menu",
-      icon_rotation_angle = self.left_icon_rotation_angle,
-      width = left_icon_size,
-      height = left_icon_size,
-      padding = button_padding,
-      padding_bottom = button_padding,
-      callback = self.title_bar.left_icon_tap_callback,
-      hold_callback = self.title_bar.left_icon_hold_callback,
-      allow_flash = self.title_bar.left_icon_allow_flash,
-      show_parent = self.title_bar.show_parent,
-    },
+function ChapterListing:barLabel()
+  return self.manga and self.manga.title or ""
+end
 
-    IconButton:new {
-      icon = "cre.render.reload",
-      width = left_icon_size,
-      height = left_icon_size,
-      padding = button_padding,
-      padding_bottom = button_padding,
+--- Languages and scanlator, when the manga has a choice of either.
+function ChapterListing:hasFilters()
+  return #self.langs >= 2 or #(self.available_scanlators or {}) > 1
+end
+
+function ChapterListing:openFilterDialog()
+  local dialog
+  local buttons = {}
+  if #self.langs >= 2 then
+    table.insert(buttons, { {
+      text = _("Languages") .. " (" .. #self.langs_selected .. ")",
       callback = function()
-        self:openTrackingMenu()
+        UIManager:close(dialog)
+        self:showSelectLanguage()
       end,
-      allow_flash = self.title_bar.left_icon_allow_flash,
-      show_parent = self.title_bar.show_parent,
-    },
-  }
-  if count_lang >= 2 then
-    table.insert(self.title_bar.left_button,
-      Button:new {
-        text = Icons.LANG .. " " .. count_lang,
-        face = SMALL_FONT_FACE,
-        bordersize = 0,
-        enabled = true,
-        height = titleBarTextButtonHeight(self.title_bar, left_icon_size, button_padding),
-        padding = button_padding,
-        text_font_bold = false,
-        callback = function()
-          self:showSelectLanguage()
-        end
-      })
+    } })
+  end
+  if #(self.available_scanlators or {}) > 1 then
+    table.insert(buttons, { {
+      text = _("Scanlator") .. ": " .. (self.selected_scanlator or _("All")),
+      callback = function()
+        UIManager:close(dialog)
+        self:showScanlatorDialog()
+      end,
+    } })
+  end
+  dialog = ButtonDialog:new { title = _("Filter chapters"), buttons = buttons }
+  UIManager:show(dialog)
+end
+
+function ChapterListing:barButtons()
+  local buttons = {}
+  if self:hasFilters() then
+    local filtered = self.selected_scanlator ~= nil or (#self.langs >= 2 and #self.langs_selected < #self.langs)
+    table.insert(buttons, Style.textButton {
+      text = _("FILTER"),
+      width = Style.px(150),
+      height = Style.BUTTON,
+      size = 22,
+      dark = filtered,
+      on_tap = function() self:openFilterDialog() end,
+    })
+  end
+  table.insert(buttons, Style.iconButton { icon = "appbar.menu", dark = true, on_tap = function() self:openMenu() end })
+  return buttons
+end
+
+--- The chapters the list shows: the scanlator filter applied.
+function ChapterListing:shownChapters()
+  if not self.selected_scanlator then
+    return self.chapters
+  end
+  local shown = {}
+  for __, chapter in ipairs(self.chapters) do
+    if (chapter.scanlator or _("Unknown")) == self.selected_scanlator then
+      table.insert(shown, chapter)
+    end
+  end
+  return shown
+end
+
+--- "Ch. 12", "Vol. 3 Ch. 12", or the title when there is no number.
+--- @param chapter Chapter
+local function shortName(chapter)
+  local parts = {}
+  if chapter.volume_num ~= nil then
+    table.insert(parts, _("Vol.") .. " " .. chapter.volume_num)
+  end
+  if chapter.chapter_num ~= nil then
+    table.insert(parts, _("Ch.") .. " " .. chapter.chapter_num)
+  end
+  if #parts == 0 then
+    return chapter.title or "?"
+  end
+  return table.concat(parts, " ")
+end
+
+--- Cover, title, counts and the main actions for this manga.
+function ChapterListing:buildHeader(width)
+  local manga = self.manga
+  local cover_w, cover_h = Style.px(132), Style.px(190)
+  local text_w = width - 2 * Style.MARGIN - cover_w - Style.px(26)
+
+  -- Counted over the rows shown, so the numbers match the list below
+  -- when a scanlator filter is on.
+  local shown = self:shownChapters()
+  local total, read, downloaded = #shown, 0, 0
+  for __, chapter in ipairs(shown) do
+    if chapter.read then read = read + 1 end
+    if chapter.downloaded then downloaded = downloaded + 1 end
   end
 
-  --- [1] title
-  --- [2] bottom line
-  --- [3] left button
-  --- [4] right button
-  if self.title_bar[3] ~= nil then
-    self.title_bar[3] = self.title_bar.left_button
+  local chips = {}
+  -- The chapter readContinue would open; not offered when it is locked.
+  local next_chapter = findLastRead(self.chapters)
+  if next_chapter and not next_chapter.locked then
+    table.insert(chips, {
+      text = (read > 0 and _("RESUME") or _("START")) .. " " .. shortName(next_chapter):upper(),
+      dark = true,
+      on_tap = function() self:readContinue(false) end,
+    })
   end
+  if read < total then
+    table.insert(chips, { text = _("DOWNLOAD UNREAD"), on_tap = function() self:onDownloadUnreadChapters() end })
+  end
+  table.insert(chips, { text = _("STATUS"), on_tap = function() setReadingStatus(manga) end })
+  table.insert(chips, { text = _("CATEGORY"), on_tap = function() addToPlaylist(manga) end })
+  -- Last, so it gets the full-width row when the grid is odd.
+  -- Not for the stand-in manga made when opening a downloaded chapter
+  -- file, which says "not in library" without knowing (it has no title).
+  if manga.in_library == false and manga.title and manga.title ~= "" then
+    table.insert(chips, { text = _("ADD TO LIBRARY"), on_tap = function() self:addToLibrary() end })
+  end
+
+  local info = VerticalGroup:new {
+    align = "left",
+    Style.text { text = manga.title or "", size = 34, bold = true, max_width = text_w },
+    Style.vspace(Style.px(8)),
+  }
+  if manga.source and manga.source.name then
+    table.insert(info, Style.text { text = manga.source.name, size = 22, color = Style.SUBTLE, max_width = text_w })
+    table.insert(info, Style.vspace(Style.px(6)))
+  end
+  table.insert(info, Style.text {
+    text = string.format(_("%d chapters · %d read · %d downloaded"), total, read, downloaded),
+    size = 22,
+    color = Style.SUBTLE,
+    max_width = text_w,
+  })
+  table.insert(info, Style.vspace(Style.px(16)))
+  table.insert(info, Style.chips(chips, text_w))
+
+  return VerticalGroup:new {
+    align = "left",
+    Style.vspace(Style.px(26)),
+    HorizontalGroup:new {
+      align = "top",
+      HorizontalSpan:new { width = Style.MARGIN },
+      Style.cover(manga.manga_cover, manga.title, cover_w, cover_h),
+      HorizontalSpan:new { width = Style.px(26) },
+      info,
+    },
+    Style.vspace(Style.px(22)),
+    Style.rule(width, Style.RULE),
+  }
 end
 
 --- @private
@@ -323,7 +413,7 @@ function ChapterListing:updateItems()
     self.items_per_page = 1
   end
 
-  Menu.updateItems(self)
+  MangaList.updateItems(self)
 end
 
 -- ---@private
@@ -344,7 +434,7 @@ end
 function ChapterListing:generateEmptyViewItemTable()
   return {
     {
-      text = _("No chapters found") .. ". " .. _("Try swiping down to refresh the chapter list."),
+      text = _("No chapters found.") .. "\n" .. _("Swipe down on the list to refresh it."),
       dim = true,
       select_enabled = false,
     }
@@ -383,11 +473,16 @@ function ChapterListing:generateItemTableFromChapters(chapters)
   end
 
   local item_table = {}
+  local next_chapter = findLastRead(chapters)
 
   for __, entry in ipairs(indexed) do
     local chapter = entry.ch
     local item = self.renderChapterItem(chapter, #self.langs >= 2, not self.selected_scanlator)
     item.chapter = chapter
+    if next_chapter and chapter.id == next_chapter.id and not chapter.locked then
+      item.tag = _("RESUME")
+      item.tag_dark = true
+    end
     table.insert(item_table, item)
   end
 
@@ -439,11 +534,39 @@ function ChapterListing.renderChapterItem(chapter, show_langs, show_scanlator)
     post_text = (post_text and post_text .. " " or "") .. "(" .. chapter.lang .. ")"
   end
 
+  -- For the redesigned list: a short title, one grey line, and a tag.
+  local title = shortName(chapter)
+  if chapter.title and chapter.title ~= "" and chapter.title ~= title then
+    title = title .. " \u{00B7} " .. chapter.title
+  end
+  local sub_parts = {}
+  if chapter.last_read then
+    table.insert(sub_parts, _("read") .. " " .. calcLastReadText(chapter.last_read))
+  elseif chapter.last_updated then
+    table.insert(sub_parts, os.date("%Y-%m-%d", chapter.last_updated))
+  end
+  table.insert(sub_parts, chapter.downloaded and _("downloaded") or _("not downloaded"))
+  if chapter.scanlator ~= nil and show_scanlator then
+    table.insert(sub_parts, chapter.scanlator)
+  end
+  if show_langs and chapter.lang then
+    table.insert(sub_parts, chapter.lang)
+  end
+  local tag
+  if chapter.locked then
+    tag = _("LOCKED")
+  elseif chapter.read then
+    tag = _("READ")
+  end
+
   return {
     text = table.concat(text_parts),
     post_text = post_text,
     dim = chapter.locked,
     mandatory = chapter.locked and Icons.FA_LOCKED or table.concat(mandatory_parts),
+    title = title,
+    sub = table.concat(sub_parts, " \u{00B7} "),
+    tag = tag,
   }
 end
 
@@ -682,7 +805,7 @@ function ChapterListing:onSwipe(arg, ges_ev)
     return
   end
 
-  Menu.onSwipe(self, arg, ges_ev)
+  return MangaList.onSwipe(self, arg, ges_ev)
 end
 
 --- @private
@@ -835,13 +958,12 @@ function ChapterListing:downloadChapter(chapter, download_job, callback, retried
         .. '\nCh.' .. (chapter.chapter_num or _('unknown'))
         .. ' '
         .. (chapter.title or '')
+    -- Start the job here, in the main process, not in the worker that
+    -- waits for it: cancelling runs here, and needs the job id that start()
+    -- records (issue #48). The worker only waits for the job to finish.
+    local response_start = download_job:start()
     local runnable, onCancel, onConfirmCancel =
         function(onProgress)
-          local response_start = download_job:start()
-          if response_start.type == 'ERROR' then
-            return response_start
-          end
-
           return download_job:runUntilCompletion(onProgress)
         end,
         function()
@@ -865,7 +987,11 @@ function ChapterListing:downloadChapter(chapter, download_job, callback, retried
     local show_progress = G_reader_settings:isTrue("rakuyomi_show_download_progress", true)
 
     local response, cancelled
-    if show_progress then
+    if response_start.type == 'ERROR' then
+      -- Could not start: handled below like a failed download, so the
+      -- offline retry still applies, without opening the dialog.
+      response = response_start
+    elseif show_progress then
       response, cancelled = LoadingDialog:showAndRunWithProgress(
         message, runnable, onCancel, onConfirmCancel)
     else
@@ -1002,6 +1128,8 @@ end
 --- @param on_opened nil|fun(on_return_callback)
 function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
   self:downloadChapter(chapter, download_job, function(manga_path)
+    -- "Manga I'm reading" on the sleep screen follows the manga you read.
+    require("SleepScreen").apply(self.manga)
     local onReturnCallback = function()
       self:updateItems()
       self:prunePreloadJobs()
@@ -1011,6 +1139,10 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
 
     ---@param nextChapter Chapter
     local openChapter = function(nextChapter)
+      if nextChapter and nextChapter.locked then
+        UIManager:show(InfoMessage:new { text = _("Chapter is locked") })
+        return
+      end
       if chapter.on_tmpfs then
         Trapper:wrap(function()
           logger.info("revoking chapter", chapter.id)
@@ -1044,7 +1176,16 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
       local nextChapter = findNextChapter(self.chapters, chapter)
       local nextChapterDownloadJob = nextChapter and self.preload_jobs[nextChapter.id] or nil
 
-      if nextChapter ~= nil then
+      if nextChapter ~= nil and nextChapter.locked then
+        -- Stop here rather than try to download a locked chapter. Not
+        -- skipped to a later unlocked one: that would jump over story.
+        MangaReader:closeReaderUi(function()
+          UIManager:show(self)
+          UIManager:show(InfoMessage:new {
+            text = _("Next chapter is locked") .. ":\n" .. getChapterDisplayName(nextChapter),
+          })
+        end)
+      elseif nextChapter ~= nil then
         logger.info("opening next chapter", nextChapter)
         self:openChapterOnReader(nextChapter, nextChapterDownloadJob)
       else
@@ -1056,6 +1197,13 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
 
     local onBeginningOfBookCallback = function()
       local prevChapter = findPreviousChapter(self.chapters, chapter)
+
+      if prevChapter ~= nil and prevChapter.locked then
+        UIManager:show(InfoMessage:new {
+          text = _("Previous chapter is locked") .. ":\n" .. getChapterDisplayName(prevChapter),
+        })
+        return true
+      end
 
       if prevChapter ~= nil then
         logger.info("opening previous chapter", prevChapter)
@@ -1284,6 +1432,8 @@ function ChapterListing:addToLibrary()
       return
     end
 
+    self.manga.in_library = true
+    self:updateItems()
     UIManager:show(InfoMessage:new {
       text = _("Added to library."),
     })
@@ -1295,6 +1445,11 @@ function ChapterListing:readContinue(nextChapter)
 
   if nextChapter and chapter_to_open ~= nil then
     chapter_to_open = findNextChapter(self.chapters, chapter_to_open)
+  end
+
+  if chapter_to_open ~= nil and chapter_to_open.locked then
+    UIManager:show(InfoMessage:new { text = _("Chapter is locked") })
+    return
   end
   if not chapter_to_open then
     UIManager:show(InfoMessage:new { text = _("Sadly, no next chapter available! :c") })

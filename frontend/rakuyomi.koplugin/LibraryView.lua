@@ -1,12 +1,12 @@
 -- FIXME make class names have _some_ kind of logic
-local ConfirmBox = require("ui/widget/confirmbox")
+local ConfirmBox = require("widgets/MangaConfirm")
 local InputDialog = require("ui/widget/inputdialog")
 local UIManager = require("ui/uimanager")
 local Screen = require("device").screen
 local Trapper = require("ui/trapper")
 local _ = require("gettext+")
 local Icons = require("Icons")
-local ButtonDialog = require("ui/widget/buttondialog")
+local ButtonDialog = require("widgets/MangaMenu")
 local InstalledSourcesListing = require("InstalledSourcesListing")
 local SourceListsListing = require("SourceListsListing")
 local LanguagesListing = require("LanguagesListing")
@@ -15,7 +15,7 @@ local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local Button = require("ui/widget/button")
 local Font = require("ui/font")
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local addToPlaylist = require("handlers/addToPlaylist")
 local setReadingStatus = require("handlers/setReadingStatus")
 local NetworkMgr = require("ui/network/manager")
@@ -24,6 +24,9 @@ local logger = require("logger")
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
 local ChapterListing = require("ChapterListing")
+local ContinueReading = require("ContinueReading")
+local MangaNotes = require("MangaNotes")
+local SleepScreen = require("SleepScreen")
 local MangaSearchResults = require("MangaSearchResults")
 local Menu = require("widgets/Menu")
 local Settings = require("Settings")
@@ -34,12 +37,6 @@ local TaskManagerView = require("TaskManagerView")
 local UpdateChecker = require("UpdateChecker")
 local calcLastReadText = require("utils/calcLastReadText")
 local findEntries = require("utils/findEntries")
-local findLastRead = require("utils/findLastRead")
-local getChapterDisplayName = require("utils/getChapterDisplayName")
-local filterChaptersByLang = require("utils/filterChaptersByLang")
-local md5 = require("ffi/sha2").md5
-local DataStorage = require("datastorage")
-local LuaSettings = require("luasettings")
 local NotificationView = require("NotificationView")
 local CookieSyncView = require("CookieSyncView")
 local RadioButtonWidget = require("ui/widget/radiobuttonwidget")
@@ -112,11 +109,21 @@ function LibraryView:onClose(no_exit)
     return
   end
 
+  -- Closing the classic library ends a visit to it: rakuyomi starts on the
+  -- home again next time.
+  require("MangaHome").leaveClassic()
+
   -- if close from playlist view, do not stop server
   if self.current_playlist ~= nil then
     return
   end
 
+  LibraryView.stopServerWhenIdle()
+end
+
+--- Stops the server as the "Auto-stop server" setting says, after the
+--- library (or the home screen) is closed.
+function LibraryView.stopServerWhenIdle()
   local delay = G_reader_settings:readSetting("rakuyomi_auto_kill_server_delay", "disabled")
   if delay == "immediate" then
     logger.info("Cleaning up server...")
@@ -124,7 +131,7 @@ function LibraryView:onClose(no_exit)
   elseif delay ~= "disabled" then
     local seconds = tonumber(delay)
     if seconds and seconds > 0 then
-      self:scheduleServerKill(seconds)
+      LibraryView:scheduleServerKill(seconds)
     end
   end
 end
@@ -499,6 +506,19 @@ end
 ---@field on_after_open function? - Callback to execute after opening the library view
 ---@param options OpenOptions?
 function LibraryView:fetchAndShow(playlist, on_after_open, options)
+  -- While the new home is the start screen, every screen that goes back to
+  -- "the library" (search results, sources, settings, playlists...) goes
+  -- back to the home instead. Required here, not at the top, because the
+  -- home itself requires this file.
+  local MangaHome = require("MangaHome")
+  if MangaHome.isStartScreen() then
+    MangaHome.show({ playlist = playlist })
+    if on_after_open then
+      on_after_open()
+    end
+    return nil
+  end
+
   local old = self.current_playlist
   self.current_playlist = playlist
 
@@ -548,6 +568,7 @@ function LibraryView:fetchAndShow(playlist, on_after_open, options)
   end
 
   Testing:emitEvent('library_view_shown')
+  return lv
 end
 
 --- @private
@@ -662,7 +683,7 @@ function LibraryView:onContextMenuChoice(item)
     },
     {
       {
-        text = Icons.FA_PLUS .. " " .. _("Add to Playlist"),
+        text = Icons.FA_PLUS .. " " .. _("Add to Category"),
         callback = function()
           UIManager:close(dialog_context_menu)
           addToPlaylist(manga)
@@ -674,7 +695,28 @@ function LibraryView:onContextMenuChoice(item)
         text = _("Set reading status"),
         callback = function()
           UIManager:close(dialog_context_menu)
-          setReadingStatus(manga)
+          setReadingStatus(manga, function()
+            -- The home screen moves the manga to its new tab.
+            if self.onStatusChanged then
+              self:onStatusChanged()
+            end
+          end)
+        end,
+      },
+    },
+    {
+      {
+        text = "\u{2605} " .. _("Rate"),
+        callback = function()
+          UIManager:close(dialog_context_menu)
+          MangaNotes.openRatingDialog(manga, function() self:updateItems() end)
+        end,
+      },
+      {
+        text = "\u{270E} " .. _("Note"),
+        callback = function()
+          UIManager:close(dialog_context_menu)
+          MangaNotes.openNoteDialog(manga, function() self:updateItems() end)
         end,
       },
     },
@@ -711,7 +753,7 @@ function LibraryView:onContextMenuChoice(item)
   else
     table.insert(context_menu_buttons, {
       {
-        text = _("Remove from Playlist"),
+        text = _("Remove from Category"),
         callback = function()
           UIManager:close(dialog_context_menu)
           self:_handleRemoveFromPlaylist(manga)
@@ -742,101 +784,15 @@ end
 --- @private
 --- @param manga Manga
 function LibraryView:_handleContinueReading(manga)
-  Trapper:wrap(function()
-    local response = LoadingDialog:showAndRun(_("Finding next chapter..."), function()
-      return Backend.listCachedChapters(manga.source.id, manga.id)
-    end)
-
-    if response.type == 'ERROR' then
-      ErrorDialog:show(response.message)
-      return
-    end
-
-    local chapter_results = response.body
-    if #chapter_results == 0 then
-      ErrorDialog:show(_("No chapters found for this manga."))
-      return
-    end
-
-    local langs_set = {}
-    local langs_list = {}
-    for __, chapter in ipairs(chapter_results) do
-      local lang = chapter.lang or "unknown"
-      if not langs_set[lang] then
-        langs_set[lang] = true
-        table.insert(langs_list, lang)
-      end
-    end
-
-    local chapters
-    -- Load / initialize language preferences only when it matters (2+ langs)
-    if #langs_list >= 2 then
-      table.sort(langs_list)
-
-      local key = md5(manga.source.id .. "/" .. manga.id) .. "_lang"
-      local langs_selected = LuaSettings:open(DataStorage:getSettingsDir() .. "/rakuyomi_lang.lua"):readSetting(key, {})
-      -- If no preferences are set, default to selecting all available languages
-      if not langs_selected or #langs_selected == 0 then
-        langs_selected = langs_list
-      end
-
-      chapters = filterChaptersByLang(chapter_results, langs_selected)
-    else
-      chapters = chapter_results
-    end
-
-    local chapter_to_open = findLastRead(chapters)
-    if not chapter_to_open then
-      UIManager:show(InfoMessage:new { text = _("Sadly, no next chapter available! :c") })
-      return
-    end
-
-    local function openContinueReading()
-      local response_s = Backend.getSettings()
-      if response_s.type == 'ERROR' then
-        ErrorDialog:show(response_s.message)
-        return
-      end
-
-      local settings = response_s.body
-
-      local onReturnCallback = function()
-        self:fetchAndShow(self.current_playlist, nil, { hideTopClose = self.hide_top_close })
-      end
-      local temp_listing = ChapterListing:new {
-        manga = manga,
-        chapter_sorting_mode = settings.chapter_sorting_mode,
-        on_return_callback = onReturnCallback,
-        covers_fullscreen = true,
-        page = self.page,
-        preload_count = settings.preload_chapters
-      }
-      temp_listing.on_return_callback = onReturnCallback
-      temp_listing.chapters = chapters
-      temp_listing:openChapterOnReader(chapter_to_open, nil, function()
-        self:onClose(true)
-      end)
-    end
-
-    if G_reader_settings:isTrue("rakuyomi_skip_resume_confirm") then
-      openContinueReading()
-    else
-      local confirm_dialog
-      confirm_dialog = ConfirmBox:new {
-        text = _("Resume reading with:") .. "\n" .. getChapterDisplayName(chapter_to_open) .. "?",
-        ok_text = _("Read"),
-        cancel_text = _("Cancel"),
-        ok_callback = function()
-          UIManager:close(confirm_dialog)
-          openContinueReading()
-        end,
-        cancel_callback = function()
-          UIManager:close(confirm_dialog)
-        end
-      }
-      UIManager:show(confirm_dialog)
-    end
-  end)
+  ContinueReading.open(manga, {
+    page = self.page,
+    on_return = function()
+      self:fetchAndShow(self.current_playlist, nil, { hideTopClose = self.hide_top_close })
+    end,
+    on_opened = function()
+      self:onClose(true)
+    end,
+  })
 end
 
 --- @private
@@ -862,7 +818,7 @@ end
 ---@param manga Manga
 function LibraryView:_handleRemoveFromPlaylist(manga)
   UIManager:show(ConfirmBox:new {
-    text = _("Do you want to remove") .. "\" " .. manga.title .. "\" " .. _("from your playlist?"),
+    text = _("Do you want to remove") .. "\" " .. manga.title .. "\" " .. _("from this category?"),
     ok_text = _("Remove"),
     ok_callback = function()
       local response = Backend.removeMangaFromPlaylist(self.current_playlist.id, manga.source.id, manga.id)
@@ -913,7 +869,7 @@ function LibraryView:openMenu()
         end
       },
       {
-        text = Icons.FA_LIST .. " " .. _("Playlists"),
+        text = Icons.FA_LIST .. " " .. _("Categories"),
         callback = function()
           UIManager:close(dialog)
           self:openPlaylistDialog()
@@ -1118,6 +1074,15 @@ function LibraryView:openMenu()
     },
     {
       {
+        text = "\u{263E} " .. _("Sleep screen"),
+        callback = function()
+          UIManager:close(dialog)
+          SleepScreen.openMenu(self.mangas_raw)
+        end
+      },
+    },
+    {
+      {
         text = Icons.INFO .. " " .. _("System resources"),
         callback = function()
           UIManager:close(dialog)
@@ -1178,6 +1143,27 @@ function LibraryView:openMenu()
         end
       },
     },
+    {
+      {
+        -- Switches the start screen between the new home and this classic
+        -- library. Shared by both, so either can switch to the other.
+        text_func = function()
+          local MangaHome = require("MangaHome")
+          return MangaHome.isStartScreen() and _("Open the classic library")
+            or _("Back to the home screen")
+        end,
+        callback = function()
+          UIManager:close(dialog)
+          local MangaHome = require("MangaHome")
+          self:onClose(true)
+          if MangaHome.isStartScreen() then
+            MangaHome.visitClassic()
+          else
+            MangaHome.open()
+          end
+        end
+      },
+    },
   }
 
   dialog = ButtonDialog:new {
@@ -1205,13 +1191,13 @@ end
 function LibraryView:openSearchMangasDialog()
   local dialog
   dialog = InputDialog:new {
-    title = _("Manga search..."),
-    input_hint = _("Houseki no Kuni"),
-    description = _("Type the manga name to search for"),
+    title = _("Search manga"),
+    input_hint = _("Title, for example Houseki no Kuni"),
+    description = _("My sources skips the sources you turned off in Choose sources."),
     buttons = {
       {
         {
-          text = _("Search"),
+          text = _("All sources"),
           is_enter_default = false,
           callback = function()
             UIManager:close(dialog)
@@ -1220,7 +1206,7 @@ function LibraryView:openSearchMangasDialog()
           end,
         },
         {
-          text = _("Search") .. "*",
+          text = _("My sources"),
           is_enter_default = true,
           callback = function()
             UIManager:close(dialog)
@@ -1233,7 +1219,7 @@ function LibraryView:openSearchMangasDialog()
       },
       {
         {
-          text = _("Settings"),
+          text = _("Choose sources"),
           callback = function()
             self:openSettingsSearchDialog()
           end

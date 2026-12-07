@@ -1,4 +1,4 @@
-local ConfirmBox = require("ui/widget/confirmbox")
+local ConfirmBox = require("widgets/MangaConfirm")
 local CheckButton = require("ui/widget/checkbutton")
 local UIManager = require("ui/uimanager")
 local NetworkMgr = require("ui/network/manager")

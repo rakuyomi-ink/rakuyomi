@@ -1,8 +1,8 @@
 local CustomDialog = require("CustomDialog")
 local MenuItem = require("MenuItem")
 local ButtonWidget = require("ui/widget/button")
-local ButtonDialog = require("ui/widget/buttondialog")
-local ConfirmBox = require("ui/widget/confirmbox")
+local ButtonDialog = require("widgets/MangaMenu")
+local ConfirmBox = require("widgets/MangaConfirm")
 local InputDialog = require("ui/widget/inputdialog")
 local UnderlineContainer = require("ui/widget/container/underlinecontainer")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
@@ -126,7 +126,7 @@ local PlaylistDialog = CustomDialog:extend {}
 local function openRenameDialog(playlist, on_done)
   local dialog
   dialog = InputDialog:new {
-    title = _("Rename Playlist"),
+    title = _("Rename Category"),
     input = playlist.name,
     buttons = {
       {
@@ -153,7 +153,7 @@ end
 --- @private delete confirm
 local function openDeleteConfirm(playlist, on_done)
   UIManager:show(ConfirmBox:new {
-    text = _("Delete playlist") .. " \"" .. playlist.name .. "\"?",
+    text = _("Delete category") .. " \"" .. playlist.name .. "\"?",
     ok_text = _("Delete"),
     ok_callback = function()
       local r = Backend.deletePlaylist(playlist.id)
@@ -245,8 +245,8 @@ function PlaylistDialog:_buildAndShow(playlists, on_select_override, on_return_c
     if current_dialog then UIManager:close(current_dialog) end
     local input
     input = InputDialog:new {
-      title = _("New Playlist"),
-      input_hint = _("Playlist name"),
+      title = _("New Category"),
+      input_hint = _("Category name"),
       buttons = {
         {
           {
@@ -301,13 +301,13 @@ function PlaylistDialog:_buildAndShow(playlists, on_select_override, on_return_c
 
   ---@diagnostic disable-next-line: undefined-field
   current_dialog = PlaylistDialog:new {
-    title = _("Playlists"),
+    title = _("Categories"),
     options = options,
     generate = function(option, max_width, _index)
       if option._type == "new_playlist" then
         -- "New playlist" create button at the top
         local btn = ButtonWidget:new {
-          text = Icons.FA_PLUS .. "  " .. _("New Playlist"),
+          text = Icons.FA_PLUS .. "  " .. _("New Category"),
           face = Font:getFace("smallffont"),
           radius = Size.radius.button,
           bordersize = Size.border.button,
@@ -319,7 +319,7 @@ function PlaylistDialog:_buildAndShow(playlists, on_select_override, on_return_c
         return btn
       elseif option._type == "empty" then
         local tw = TextWidget:new {
-          text = _("No playlists yet."),
+          text = _("No categories yet."),
           face = Font:getFace("smallffont"),
           fgcolor = Blitbuffer.COLOR_DARK_GRAY,
         }
@@ -346,5 +346,39 @@ function PlaylistDialog:_buildAndShow(playlists, on_select_override, on_return_c
 
   UIManager:show(current_dialog)
 end
+
+--- Asks for a name and creates a category.
+--- @param on_done fun() called after it was created
+function PlaylistDialog.openCreateDialog(on_done)
+  local input
+  input = InputDialog:new {
+    title = _("New Category"),
+    input_hint = _("Category name"),
+    buttons = { {
+      { text = _("Cancel"), id = "close", callback = function() UIManager:close(input) end },
+      {
+        text = _("Create"),
+        is_enter_default = true,
+        callback = function()
+          local name = input:getInputText()
+          UIManager:close(input)
+          if not name or name:match("^%s*$") then return end
+          local r = Backend.createPlaylist(name)
+          if r.type == 'ERROR' then
+            ErrorDialog:show(r.message)
+            return
+          end
+          on_done()
+        end,
+      },
+    } },
+  }
+  UIManager:show(input)
+  input:onShowKeyboard()
+end
+
+-- For the home screen's Categories tab.
+PlaylistDialog.openRenameDialog = openRenameDialog
+PlaylistDialog.openDeleteConfirm = openDeleteConfirm
 
 return PlaylistDialog

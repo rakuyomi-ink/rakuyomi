@@ -8,7 +8,7 @@ local OfflineAlertDialog = require("OfflineAlertDialog")
 local Backend = require("Backend")
 local CbzDocument = require("extensions/CbzDocument")
 local ErrorDialog = require("ErrorDialog")
-local LibraryView = require("LibraryView")
+local MangaHome = require("MangaHome")
 local MangaReader = require("MangaReader")
 local Testing = require("testing")
 
@@ -46,7 +46,10 @@ end
 
 function Rakuyomi:onStartLibraryView()
   if self.ui.name == "ReaderUI" then
-    MangaReader:initializeFromReaderUI(self.ui)
+    -- The reader was already set up when it started (see init). The
+    -- "Start with Rakuyomi" plugin sends this event when a chapter opens
+    -- too; setting the reader up a second time fails, so ignore it.
+    return
   else
     self:openLibraryView()
   end
@@ -87,7 +90,7 @@ function Rakuyomi:openLibraryView(options)
     return
   end
 
-  LibraryView:fetchAndShow(nil, nil, options)
+  MangaHome.open(options)
   OfflineAlertDialog:showIfOffline()
 end
 

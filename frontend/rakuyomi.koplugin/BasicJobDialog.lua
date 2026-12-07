@@ -1,4 +1,4 @@
-local InfoMessage = require("ui/widget/infomessage")
+local InfoMessage = require("widgets/MangaNotice")
 local UIManager = require("ui/uimanager")
 local ErrorDialog = require("ErrorDialog")
 local _ = require("gettext+")
