@@ -132,7 +132,5 @@ See [telegram-cookie-bot/README.md](telegram-cookie-bot/README.md) for deploymen
 
 ## Contributing
 
-For information on how to contribute to rakuyomi, please check out the [Setting up the Environment](https://bacondroid.github.io/rakuyomi/contributing/setting-up-the-environment.html) section of BaconDroid's guide.
-
-For changes to the Lua frontend only, `scripts/package-lua.sh [target]` packages them with the official server build, so you can try them without building the server.
+Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a problem, try a change on your device, and make a release.
 
