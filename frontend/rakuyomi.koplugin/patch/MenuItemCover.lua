@@ -439,6 +439,11 @@ function MenuItemCover:genCover(wleft_width, wleft_height)
     wimage:_loadfile()
     local image_size = wimage:getSize() -- get final widget size
     local _, _, scale_factor = getCachedCoverSize(image_size.w, image_size.h, wleft_width, wleft_height)
+    -- This first image was decoded at full size only to measure it. Free it
+    -- now: otherwise every cover drawn keeps a full-size copy in memory until
+    -- KOReader exits, which is how repeated searches ran out of memory
+    -- (issue #52).
+    wimage:free()
 
     wimage = ImageWidget:new {
       file = cover_path,

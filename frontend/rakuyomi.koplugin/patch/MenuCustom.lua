@@ -19,6 +19,10 @@ function MenuCustom:updateItems(MenuItem, select_number, no_recalculate_dimen)
   local old_dimen = self.dimen and self.dimen:copy()
   -- self.layout must be updated for focusmanager
   self.layout = {}
+  -- Free the previous page's items before dropping them: their cover
+  -- images are only freed by free(), and a page turn never closes them
+  -- (issue #52).
+  self.item_group:free()
   self.item_group:clear()
   self.page_info:resetLayout()
   self.return_button:resetLayout()
