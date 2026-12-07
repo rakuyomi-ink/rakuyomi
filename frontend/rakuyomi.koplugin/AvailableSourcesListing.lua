@@ -143,7 +143,9 @@ function AvailableSourcesListing:init()
   self.langs_selected = sanitize_selection(self.langs_selected, self.langs, langNames.normalize)
   self.repos_selected = sanitize_selection(self.repos_selected, self.repos, function(id) return id end)
 
-  -- self:updateItems()
+  -- Fill the list now: the old Menu did this itself on init, MangaList
+  -- does not.
+  self:updateItems()
 end
 
 function AvailableSourcesListing:onClose()
@@ -357,9 +359,8 @@ function AvailableSourcesListing:makeItem(source_information, installed_info)
   end
 
   local languages_text = format_languages(source_information.languages)
-  local post_text = source_information.source_of_source
-      and string.sub(source_information.source_of_source, 1, 6) .. "..." or
-      _("Unknown")
+  -- The whole repository name: the row cuts it to fit with an ellipsis.
+  local post_text = source_information.source_of_source or _("Unknown")
   if languages_text then
     post_text = languages_text .. " · " .. post_text
   end
