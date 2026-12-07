@@ -1,12 +1,12 @@
 local UIManager = require("ui/uimanager")
 local ConfirmBox = require("widgets/MangaConfirm")
-local Screen = require("device").screen
 local Trapper = require("ui/trapper")
 local _ = require("gettext+")
 
 local AvailableSourcesListing = require("AvailableSourcesListing")
 local Backend = require("Backend")
-local Menu = require("widgets/Menu")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
 local ErrorDialog = require("ErrorDialog")
 local SourceSettings = require("SourceSettings")
 local Testing = require("testing")
@@ -15,7 +15,9 @@ local format_languages = require("utils/formatLanguages")
 --- @class InstalledSourcesListing: { [any]: any }
 --- @field installed_sources SourceInformation[]
 --- @field on_return_callback fun(): nil
-local InstalledSourcesListing = Menu:extend {
+local InstalledSourcesListing = MangaList:extend {
+  -- Rows without covers are shorter.
+  row_height = Style.px(118),
   name = "installed_sources_listing",
   is_enable_shortcut = false,
   is_popout = false,
@@ -29,15 +31,8 @@ local InstalledSourcesListing = Menu:extend {
 
 function InstalledSourcesListing:init()
   self.installed_sources = self.installed_sources or {}
-  self.title_bar_left_icon = "plus"
-  self.onLeftButtonTap = function()
-    self:openAvailableSourcesListing()
-  end
-
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
   local page = self.page
-  Menu.init(self)
+  MangaList.init(self)
   self.page = page
 
   -- see `ChapterListing` for an explanation on this
@@ -45,6 +40,20 @@ function InstalledSourcesListing:init()
   self.paths = { 0 }
 
   -- self:updateItems()
+end
+
+--- "+ ADD" in the title bar.
+function InstalledSourcesListing:barButtons()
+  return {
+    Style.textButton {
+      text = _("+ ADD"),
+      width = Style.px(170),
+      height = Style.BUTTON,
+      size = 22,
+      dark = true,
+      on_tap = function() self:openAvailableSourcesListing() end,
+    },
+  }
 end
 
 function InstalledSourcesListing:onClose()
@@ -69,7 +78,7 @@ function InstalledSourcesListing:updateItems()
     self.single_line = false
   end
 
-  Menu.updateItems(self)
+  MangaList.updateItems(self)
 end
 
 --- Generates the item table for displaying the search results.

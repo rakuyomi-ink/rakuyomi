@@ -1,18 +1,20 @@
 local ButtonDialog = require("widgets/MangaMenu")
 local InputDialog = require("ui/widget/inputdialog")
 local UIManager = require("ui/uimanager")
-local Screen = require("device").screen
 local _ = require("gettext+")
 
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
-local Menu = require("widgets/Menu")
+local MangaList = require("widgets/MangaList")
+local Style = require("widgets/MangaStyle")
 local Testing = require("testing")
 
 --- @class LanguagesListing: { [any]: any }
 --- @field settings Settings
 --- @field on_return_callback fun(): nil
-local LanguagesListing = Menu:extend {
+local LanguagesListing = MangaList:extend {
+  -- Rows without covers are shorter.
+  row_height = Style.px(118),
   name = "languages_listing",
   is_enable_shortcut = false,
   is_popout = false,
@@ -24,20 +26,27 @@ local LanguagesListing = Menu:extend {
 }
 
 function LanguagesListing:init()
-  self.title_bar_left_icon = "plus"
-  self.onLeftButtonTap = function()
-    self:showAddLanguage()
-  end
-
-  self.width = Screen:getWidth()
-  self.height = Screen:getHeight()
-  Menu.init(self)
+  MangaList.init(self)
 
   self:updateItems()
 
   -- see `ChapterListing` for an explanation on this
   -- FIXME we could refactor this into a single class
   self.paths = { 0 }
+end
+
+--- "+ ADD" in the title bar.
+function LanguagesListing:barButtons()
+  return {
+    Style.textButton {
+      text = _("+ ADD"),
+      width = Style.px(170),
+      height = Style.BUTTON,
+      size = 22,
+      dark = true,
+      on_tap = function() self:showAddLanguage() end,
+    },
+  }
 end
 
 function LanguagesListing:onClose()
@@ -63,7 +72,7 @@ function LanguagesListing:updateItems()
     self.single_line = false
   end
 
-  Menu.updateItems(self)
+  MangaList.updateItems(self)
 end
 
 --- @private
@@ -86,7 +95,7 @@ end
 function LanguagesListing:generateEmptyViewItemTable()
   return {
     {
-      text = _("No languages configured.") .. " " .. _("Tap the top-left button to add one."),
+      text = _("No languages configured.") .. " " .. _("Tap + ADD to add one."),
       dim = true,
       select_enabled = false,
     }
