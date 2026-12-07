@@ -13,7 +13,9 @@ local px = Style.px
 
 --- A slim bar at the bottom of a chapter's last page:
 ---   [ ‹ CHAPTERS ]   [ NEXT CHAPTER › ]
---- Hidden on every other page.
+--- The last page first shows in full. Paging forward once more brings the
+--- bar up instead of opening the next chapter; paging forward again (or
+--- tapping NEXT CHAPTER) opens it. Leaving the last page hides it again.
 ---
 --- It is part of the reader, not a window over it: KOReader does not pass
 --- taps through a window to the reader below, so a window would block page
@@ -29,7 +31,7 @@ local TAP_COOLDOWN = time.s(1.5)
 --- @param actions { on_chapters: fun(), on_next: fun() }
 --- @return table bar
 function ChapterEndBar.attach(ui, actions)
-  local bar = { visible = false }
+  local bar = { visible = false, armed = false }
   local content, bar_h, width, height
   local last_tap = 0
 
@@ -113,10 +115,25 @@ function ChapterEndBar.attach(ui, actions)
   -- its tap strip always agree with the page shown, including the page a
   -- chapter opens on.
   function bar.paintTo(_self, bb, x, y)
-    bar.visible = lastPageShown()
+    if not lastPageShown() then
+      bar.armed = false
+    end
+    bar.visible = bar.armed
     if bar.visible then
       content:paintTo(bb, x, y + height - bar_h)
     end
+  end
+
+  --- Called when the reader pages past the last page. The first time, it
+  --- brings the bar up and returns true, so the next chapter does not open
+  --- yet; once the bar is up it returns false and the chapter ends as usual.
+  function bar.showOnce()
+    if bar.armed then
+      return false
+    end
+    bar.armed = true
+    require("ui/uimanager"):setDirty(ui.dialog or ui, "ui")
+    return true
   end
 
   bar.layout()

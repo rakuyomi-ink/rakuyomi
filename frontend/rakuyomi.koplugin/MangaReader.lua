@@ -167,11 +167,6 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
   assert(ui.name == "ReaderUI", "expected to be inside ReaderUI")
 
   local eventListener = WidgetContainer:new({})
-  eventListener.onEndOfBook = function()
-    -- FIXME this makes `self:onEndOfBook()` get called twice if it does not
-    -- return true in the first invocation...
-    return self:onEndOfBook()
-  end
   eventListener.onCloseWidget = function()
     self:onReaderUiCloseWidget()
   end
@@ -188,6 +183,15 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
       end
     end,
   })
+  -- Paging past the last page brings the bar up first, then ends the chapter.
+  eventListener.onEndOfBook = function()
+    if end_bar.showOnce() then
+      return true
+    end
+    -- FIXME this makes `self:onEndOfBook()` get called twice if it does not
+    -- return true in the first invocation...
+    return self:onEndOfBook()
+  end
   -- The bar is laid out for the screen size: lay it out again on rotation.
   eventListener.onSetDimensions = function()
     end_bar.layout()
