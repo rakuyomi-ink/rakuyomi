@@ -25,6 +25,33 @@ local LoadingDialog = require("LoadingDialog")
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
 local calcLastReadText = require("utils/calcLastReadText")
+local Geom = require("ui/geometry")
+local LeftContainer = require("ui/widget/container/leftcontainer")
+
+--- "just now", or "39 minutes ago", in full words.
+local function timeAgo(ts)
+  local text = calcLastReadText(ts, true)
+  if text == _("just now") then
+    return text
+  end
+  return text .. " " .. _("ago")
+end
+
+--- Sources often write descriptions in Markdown. Drop the marks that would
+--- show as raw symbols (bold, italics, rule lines) and keep the words.
+local function plainDescription(text)
+  if not text or text == "" then
+    return nil
+  end
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+    if not line:match("^%s*[-_*=]+%s*$") or not line:match("[-_*=][-_*=][-_*=]") then
+      line = line:gsub("%*%*", ""):gsub("__", "")
+      table.insert(lines, line)
+    end
+  end
+  return (table.concat(lines, "\n"):gsub("\n\n\n+", "\n\n"):gsub("^%s+", ""):gsub("%s+$", ""))
+end
 
 local function parse_iso8601(str)
   local year, month, day, hour, min, sec =
@@ -132,11 +159,15 @@ local function factBox(label, value, w)
     background = Style.PAPER,
     padding = Style.px(10),
     margin = 0,
-    VerticalGroup:new {
-      align = "left",
-      Style.text { text = label, size = 20, bold = true, color = Style.SUBTLE, max_width = inner_w },
-      Style.vspace(Style.px(4)),
-      Style.text { text = value, size = 26, bold = true, max_width = inner_w },
+    -- A fixed width, so the three boxes fill the row evenly.
+    LeftContainer:new {
+      dimen = Geom:new { w = inner_w, h = Style.px(76) },
+      VerticalGroup:new {
+        align = "left",
+        Style.text { text = label, size = 20, bold = true, color = Style.SUBTLE, max_width = inner_w },
+        Style.vspace(Style.px(4)),
+        Style.text { text = value, size = 26, bold = true, max_width = inner_w },
+      },
     },
   }
 end
@@ -227,7 +258,7 @@ function MangaInfoWidget:getStatusContent(width, manga)
     local ts = parse_iso8601(manga.last_read)
     table.insert(info, Style.vspace(px(8)))
     table.insert(info, Style.text {
-      text = T(_("Last read %1"), ts and calcLastReadText(ts) or _("N/A")),
+      text = T(_("Last read %1"), ts and timeAgo(ts) or _("N/A")),
       size = 22,
       color = Style.SUBTLE,
       max_width = text_w,
@@ -247,7 +278,7 @@ function MangaInfoWidget:getStatusContent(width, manga)
   if manga.last_updated then
     local ts = parse_iso8601(manga.last_updated)
     if ts then
-      last_updated_text = calcLastReadText(ts)
+      last_updated_text = timeAgo(ts)
     end
   end
   local gap = Style.GAP
@@ -285,13 +316,13 @@ function MangaInfoWidget:getStatusContent(width, manga)
   -- The description takes the rest of the screen and scrolls.
   local desc_h = math.max(px(160), height - top:getSize().h - px(30))
   self.input_note = ScrollTextWidget:new {
-    text = manga.description or _("No description."),
+    text = plainDescription(manga.description) or _("No description."),
     face = Style.face(26),
     width = inner_w,
     height = desc_h,
     dialog = TextViewer:new {
       title = _("Description"),
-      text = manga.description
+      text = plainDescription(manga.description) or _("No description."),
     },
     scroll = true,
     focused = false,
@@ -300,6 +331,9 @@ function MangaInfoWidget:getStatusContent(width, manga)
   table.insert(self.layout, { self.input_note })
 
   table.insert(top, HorizontalGroup:new { HorizontalSpan:new { width = margin }, self.input_note })
+  -- `top` was measured above, which fixed its layout without the
+  -- description; lay it out again or drawing it crashes.
+  top:resetLayout()
   return top
 end
 
@@ -339,7 +373,7 @@ function MangaInfoWidget:onSwipe(__, ges_ev)
   elseif ges_ev.direction == "west" or ges_ev.direction == "north" then
     UIManager:show(TextViewer:new {
       title = _("Description"),
-      text = self.manga.description
+      text = plainDescription(self.manga.description) or _("No description."),
     })
   elseif ges_ev.direction == "east" or ges_ev.direction == "west" or ges_ev.direction == "north" then
     -- no use for now
