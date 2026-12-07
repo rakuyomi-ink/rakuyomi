@@ -7,15 +7,13 @@ local HorizontalSpan = require("ui/widget/horizontalspan")
 local OverlapGroup = require("ui/widget/overlapgroup")
 local Screen = require("device").screen
 local Size = require("ui/size")
-local TitleBar = require("ui/widget/titlebar")
+local Style = require("widgets/MangaStyle")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local InfoMessage = require("widgets/MangaNotice")
 local _ = require("gettext+")
 local Paths = require("Paths")
 local Device = require("device")
-local Font = require("ui/font")
-local TextWidget = require("ui/widget/textwidget")
 local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
 local MovableContainer = require("ui/widget/container/movablecontainer")
 
@@ -615,11 +613,13 @@ function Settings:init()
     local key = tuple[1]
     local definition = tuple[2]
     if definition.type == 'divider' then
-      table.insert(vertical_group, TextWidget:new {
-        text = definition.title,
-        face = Font:getFace("cfont"),
-        bold = true,
-      })
+      -- A section heading, with room above it.
+      if #vertical_group > 0 then
+        table.insert(vertical_group, Style.vspace(Style.px(30)))
+      end
+      table.insert(vertical_group, Style.text { text = definition.title:upper(), size = 24, bold = true })
+      table.insert(vertical_group, Style.vspace(Style.px(8)))
+      table.insert(vertical_group, Style.rule(self.item_width, Style.RULE))
     elseif definition.type == 'label' then
       table.insert(vertical_group, SettingItem:new {
         show_parent = self,
@@ -664,24 +664,16 @@ function Settings:init()
     end
   end
 
-  self.title_bar = TitleBar:new {
-    title = _("Settings"),
-    fullscreen = true,
+  self.title_bar = Style.titleBar {
     width = self.dimen.w,
-    with_bottom_line = true,
-    left_icon = "chevron.left",
-    left_icon_tap_callback = function()
-      self:onReturn()
-    end,
-    close_callback = function()
-      self:onClose()
-    end,
+    label = _("Settings"),
+    on_back = function() self:onReturn() end,
   }
 
   local scrollable = ScrollableContainer:new {
     dimen = Geom:new {
       w = self.dimen.w,
-      h = self.dimen.h - self.title_bar.dimen.h,
+      h = self.dimen.h - self.title_bar:getSize().h,
     },
     vertical_group,
   }
@@ -704,7 +696,7 @@ function Settings:init()
     height = self.dimen.h,
     padding = 0,
     margin = 0,
-    bordersize = border_size,
+    bordersize = 0,
     focusable = true,
     background = Blitbuffer.COLOR_WHITE,
     content
@@ -718,6 +710,14 @@ function Settings:init()
 
 
   UIManager:setDirty(self, "ui")
+end
+
+function Settings:onShow()
+  Style.keepBarClock(self, self.title_bar, self.dimen.w)
+end
+
+function Settings:onCloseWidget()
+  Style.stopClock(self)
 end
 
 --- @private

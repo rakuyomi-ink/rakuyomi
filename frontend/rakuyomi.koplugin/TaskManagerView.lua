@@ -13,7 +13,7 @@ local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
 local Size = require("ui/size")
 local SortWidget = require("ui/widget/sortwidget")
 local TextBoxWidget = require("ui/widget/textboxwidget")
-local TitleBar = require("ui/widget/titlebar")
+local Style = require("widgets/MangaStyle")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
@@ -150,24 +150,20 @@ function TaskManagerView:init()
   self.header_height = lineHeightPx(self.header_face)
   self.row_height = lineHeightPx(self.row_face)
 
-  local title_bar = TitleBar:new {
+  local title_bar = Style.titleBar {
     width = self.dimen.w,
-    title = self.title,
-    with_bottom_line = true,
-    left_icon = "appbar.settings",
-    left_icon_tap_callback = function()
-      self:showSettings()
-    end,
-    close_callback = function()
-      self:onClose()
-    end,
+    label = self.title,
+    on_back = function() self:onClose() end,
+    buttons = {
+      Style.iconButton { icon = "appbar.settings", on_tap = function() self:showSettings() end },
+    },
   }
   self.title_bar = title_bar
 
   self.scrollable = ScrollableContainer:new {
     dimen = Geom:new {
       w = self.dimen.w,
-      h = self.dimen.h - title_bar.dimen.h,
+      h = self.dimen.h - title_bar:getSize().h,
     },
     ScrollThroughPages = true,
   }
@@ -195,7 +191,7 @@ function TaskManagerView:init()
     height = self.dimen.h,
     padding = 0,
     margin = 0,
-    bordersize = border_size,
+    bordersize = 0,
     focusable = true,
     background = Blitbuffer.COLOR_WHITE,
     content,
@@ -206,6 +202,10 @@ function TaskManagerView:init()
   UIManager:setDirty(self, "ui")
 end
 
+function TaskManagerView:onShow()
+  Style.keepBarClock(self, self.title_bar, self.dimen.w)
+end
+
 --- @private
 function TaskManagerView:onClose()
   UIManager:close(self)
@@ -213,6 +213,7 @@ end
 
 --- @private
 function TaskManagerView:onCloseWidget()
+  Style.stopClock(self)
   self:unscheduleRefresh()
   if not self._return_called then
     self._return_called = true
@@ -696,28 +697,17 @@ function TaskManagerSettingsView:init()
   self.section_face = Font:getFace("tfont", 20)
   self.row_height = lineHeightPx(self.row_face) + 2 * Size.padding.small
 
-  local title_bar = TitleBar:new {
+  local title_bar = Style.titleBar {
     width = self.dimen.w,
-    title = self.title,
-    fullscreen = true,
-    with_bottom_line = true,
-    left_icon = "chevron.left",
-    -- No flash: like the close button, this chevron closes its container,
-    -- and the highlight repaint would delay onClose by a full cycle.
-    left_icon_allow_flash = false,
-    left_icon_tap_callback = function()
-      self:onClose()
-    end,
-    close_callback = function()
-      self:onClose()
-    end,
+    label = self.title,
+    on_back = function() self:onClose() end,
   }
   self.title_bar = title_bar
 
   self.scrollable = ScrollableContainer:new {
     dimen = Geom:new {
       w = self.dimen.w,
-      h = self.dimen.h - title_bar.dimen.h,
+      h = self.dimen.h - title_bar:getSize().h,
     },
     ScrollThroughPages = true,
   }
@@ -729,7 +719,7 @@ function TaskManagerSettingsView:init()
     height = self.dimen.h,
     padding = 0,
     margin = 0,
-    bordersize = border_size,
+    bordersize = 0,
     focusable = true,
     background = Blitbuffer.COLOR_WHITE,
     VerticalGroup:new {
@@ -745,6 +735,10 @@ function TaskManagerSettingsView:init()
   UIManager:setDirty(self, "ui")
 end
 
+function TaskManagerSettingsView:onShow()
+  Style.keepBarClock(self, self.title_bar, self.dimen.w)
+end
+
 --- @private
 function TaskManagerSettingsView:onClose()
   UIManager:close(self)
@@ -752,6 +746,7 @@ end
 
 --- @private
 function TaskManagerSettingsView:onCloseWidget()
+  Style.stopClock(self)
   return true
 end
 

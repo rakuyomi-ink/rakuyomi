@@ -478,6 +478,17 @@ function MangaStyle.startClock(widget, redraw)
 end
 
 --- Stops the clock started by startClock.
+--- Keeps the status strip of a `titleBar` built for `width` current on a
+--- screen that is not a MangaList: only the strip is rebuilt each minute.
+function MangaStyle.keepBarClock(widget, bar, width)
+  MangaStyle.startClock(widget, function()
+    if bar[2] and bar[2].free then
+      bar[2]:free()
+    end
+    bar[2] = MangaStyle.statusStrip(width)
+  end)
+end
+
 function MangaStyle.stopClock(widget)
   if widget._manga_clock then
     require("ui/uimanager"):unschedule(widget._manga_clock)
