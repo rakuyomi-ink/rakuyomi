@@ -211,8 +211,11 @@ function MangaList:onNetworkDisconnected()
 end
 
 function MangaList:turnPage(delta)
-  local target = self.page + delta
-  if not self.page_count or target < 1 or target > self.page_count then
+  self:goToPage(self.page + delta)
+end
+
+function MangaList:goToPage(target)
+  if not self.page_count or target < 1 or target > self.page_count or target == self.page then
     return
   end
   self.page = target
@@ -229,7 +232,7 @@ function MangaList:buildRow(item, inner_w, right)
   local row_h = self.row_height
   local tag = right
   if not tag and item.tag then
-    tag = Style.tag(item.tag, not item.tag_dark)
+    tag = Style.tag(item.tag, not item.tag_dark and not item.tag_soft, item.tag_soft)
   elseif not tag and item.title == nil and item.mandatory and item.mandatory ~= "" then
     -- Only rows made for the old Menu, which have no title of their own.
     tag = Style.text { text = item.mandatory, size = 22, color = Style.SUBTLE, max_width = px(260) }
@@ -310,7 +313,7 @@ function MangaList:draw(quiet)
   local items = self.item_table or {}
   self.page_count = self.page_count or 1
   local pager_h = Style.pager {
-    width = width, page = 1, page_count = 1, on_prev = function() end, on_next = function() end,
+    width = width, page = 1, page_count = 1, on_go = function() end,
   }:getSize().h
 
   local used = bar:getSize().h + (header and header:getSize().h or 0) + pager_h + px(14)
@@ -359,8 +362,7 @@ function MangaList:draw(quiet)
     width = width,
     page = self.page,
     page_count = self.page_count,
-    on_prev = function() self:turnPage(-1) end,
-    on_next = function() self:turnPage(1) end,
+    on_go = function(page) self:goToPage(page) end,
   })
 
   -- Free the previous drawing now rather than when Lua gets round to it:

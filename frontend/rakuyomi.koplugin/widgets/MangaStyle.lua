@@ -28,6 +28,8 @@ local MangaStyle = {}
 MangaStyle.INK = Blitbuffer.COLOR_BLACK
 MangaStyle.PAPER = Blitbuffer.COLOR_WHITE
 MangaStyle.SUBTLE = Blitbuffer.COLOR_DARK_GRAY
+--- Lines and text of a button that does nothing right now.
+MangaStyle.FADED = Blitbuffer.COLOR_LIGHT_GRAY
 
 --- @param px number size in pixels of a 300 ppi screen
 --- @return number pixels on this screen
@@ -161,9 +163,11 @@ end
 --- @param options { text: string, width: number, height: number, dark: boolean|nil, size: number|nil, border: number|nil, on_tap: fun()|nil }
 function MangaStyle.textButton(options)
   local border = options.border or MangaStyle.BORDER
+  -- `faded`: grey, for a button that does nothing right now.
+  local ink = options.faded and MangaStyle.FADED or MangaStyle.INK
   local box = FrameContainer:new {
     bordersize = border,
-    color = MangaStyle.INK,
+    color = ink,
     background = options.dark and MangaStyle.INK or MangaStyle.PAPER,
     padding = 0,
     margin = 0,
@@ -173,7 +177,7 @@ function MangaStyle.textButton(options)
         text = options.text,
         size = options.size or 24,
         bold = true,
-        color = options.dark and MangaStyle.PAPER or MangaStyle.INK,
+        color = options.dark and MangaStyle.PAPER or ink,
         max_width = options.width - 2 * border - px(12),
       },
     },
@@ -185,11 +189,19 @@ function MangaStyle.textButton(options)
 end
 
 --- A black tag such as "12 NEW". `outline` gives a white tag with a frame.
-function MangaStyle.tag(text, outline)
+--- `outline`: white with a black border. `soft`: filled grey, a stamp like
+--- the black one but quieter (READ next to RESUME). Otherwise filled black.
+function MangaStyle.tag(text, outline, soft)
+  local background = MangaStyle.INK
+  if outline then
+    background = MangaStyle.PAPER
+  elseif soft then
+    background = MangaStyle.SUBTLE
+  end
   return FrameContainer:new {
     bordersize = outline and px(3) or 0,
     color = MangaStyle.INK,
-    background = outline and MangaStyle.PAPER or MangaStyle.INK,
+    background = background,
     radius = px(6),
     padding = px(8),
     padding_left = px(14),
@@ -496,14 +508,75 @@ function MangaStyle.stopClock(widget)
   end
 end
 
-local PAGER_BUTTON_W = px(120)
+local PAGER_BUTTON_W = px(100)
 local PAGER_BUTTON_H = px(84)
+local PAGER_GAP = px(12)
 
---- The bar at the bottom of every list: previous, "PAGE x OF y", next.
---- @param options { width: number, page: number, page_count: number, on_prev: fun(), on_next: fun() }
+--- Asks for a page number and goes there.
+local function askForPage(page_count, on_go)
+  local UIManager = require("ui/uimanager")
+  local InputDialog = require("ui/widget/inputdialog")
+  local _ = require("gettext+")
+  local dialog
+  dialog = InputDialog:new {
+    title = string.format(_("Go to page (1 to %d)"), page_count),
+    input_type = "number",
+    buttons = { {
+      { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+      {
+        text = _("Go"),
+        is_enter_default = true,
+        callback = function()
+          local page = tonumber(dialog:getInputText())
+          UIManager:close(dialog)
+          if page then
+            on_go(math.min(math.max(1, math.floor(page)), page_count))
+          end
+        end,
+      },
+    } },
+  }
+  UIManager:show(dialog)
+  dialog:onShowKeyboard()
+end
+
+--- One pager button: faded and inert when it has nowhere to go.
+local function pagerButton(text, target, current, dark, on_go)
+  local enabled = target ~= current
+  local button = MangaStyle.textButton {
+    text = text,
+    width = PAGER_BUTTON_W,
+    height = PAGER_BUTTON_H,
+    size = 34,
+    dark = dark and enabled,
+    faded = not enabled,
+    on_tap = enabled and function() on_go(target) end or nil,
+  }
+  return button
+end
+
+--- The bar at the bottom of every list:
+---   [ « ] [ ‹ ]   PAGE x OF y   [ › ] [ » ]
+--- « and » go to the first and last page; tapping the label asks for a
+--- page number. Buttons with nowhere to go are faded.
+--- @param options { width: number, page: number, page_count: number, on_go: fun(page: number) }
 function MangaStyle.pager(options)
   local width = options.width
-  local label_w = width - 2 * MangaStyle.MARGIN - 2 * PAGER_BUTTON_W
+  local page, page_count = options.page, math.max(1, options.page_count or 1)
+  local on_go = options.on_go
+  local label_w = width - 2 * MangaStyle.MARGIN - 4 * PAGER_BUTTON_W - 2 * PAGER_GAP
+  local label = CenterContainer:new {
+    dimen = Geom:new { w = label_w, h = PAGER_BUTTON_H },
+    MangaStyle.text {
+      text = string.format("PAGE %d OF %d", page, page_count),
+      size = 26,
+      bold = true,
+      max_width = label_w,
+    },
+  }
+  if page_count > 1 then
+    label = MangaStyle.tappable(label, function() askForPage(page_count, on_go) end)
+  end
   return VerticalGroup:new {
     align = "left",
     MangaStyle.rule(width, MangaStyle.RULE_THICK),
@@ -511,17 +584,13 @@ function MangaStyle.pager(options)
     HorizontalGroup:new {
       align = "center",
       HorizontalSpan:new { width = MangaStyle.MARGIN },
-      MangaStyle.textButton { text = "\u{2039}", width = PAGER_BUTTON_W, height = PAGER_BUTTON_H, size = 34, on_tap = options.on_prev },
-      CenterContainer:new {
-        dimen = Geom:new { w = label_w, h = PAGER_BUTTON_H },
-        MangaStyle.text {
-          text = string.format("PAGE %d OF %d", options.page, options.page_count),
-          size = 26,
-          bold = true,
-          max_width = label_w,
-        },
-      },
-      MangaStyle.textButton { text = "\u{203A}", width = PAGER_BUTTON_W, height = PAGER_BUTTON_H, size = 34, dark = true, on_tap = options.on_next },
+      pagerButton("\u{00AB}", 1, page, false, on_go),
+      HorizontalSpan:new { width = PAGER_GAP },
+      pagerButton("\u{2039}", math.max(1, page - 1), page, false, on_go),
+      label,
+      pagerButton("\u{203A}", math.min(page_count, page + 1), page, true, on_go),
+      HorizontalSpan:new { width = PAGER_GAP },
+      pagerButton("\u{00BB}", page_count, page, false, on_go),
     },
     MangaStyle.vspace(px(26)),
   }
