@@ -51,6 +51,7 @@ Architecture: `Backend.lua` (Lua) → HTTP/JSON → `server` (axum, Rust) → SQ
 
 ```sh
 scripts/build-all.sh <target>   # cross-compile + package plugin
+scripts/package-lua.sh [target] [version]   # Lua-only changes: official release + this repo's Lua, no Rust build
 ```
 
 CI (root): `.github/workflows/build.yml` - 5 Linux targets via `cross` + Podman
