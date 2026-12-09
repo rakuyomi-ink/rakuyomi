@@ -347,11 +347,19 @@ impl ChapterStorage {
     /// counter that went below zero would wrap around to an enormous size
     /// and make every later download evict everything.
     fn subtract_stored_size(&self, bytes: u64) {
-        let _ = self.cached_storage_size.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |current| Some(current.saturating_sub(bytes)),
-        );
+        let mut current = self.cached_storage_size.load(Ordering::Relaxed);
+        loop {
+            let new = current.saturating_sub(bytes);
+            match self.cached_storage_size.compare_exchange_weak(
+                current,
+                new,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     /// tmpfs mount path — sibling of the download folder.
