@@ -541,14 +541,13 @@ local function askForPage(page_count, on_go)
 end
 
 --- One pager button: faded and inert when it has nowhere to go.
-local function pagerButton(text, target, current, dark, on_go)
+local function pagerButton(text, target, current, on_go)
   local enabled = target ~= current
   local button = MangaStyle.textButton {
     text = text,
     width = PAGER_BUTTON_W,
     height = PAGER_BUTTON_H,
     size = 34,
-    dark = dark and enabled,
     faded = not enabled,
     on_tap = enabled and function() on_go(target) end or nil,
   }
@@ -584,13 +583,13 @@ function MangaStyle.pager(options)
     HorizontalGroup:new {
       align = "center",
       HorizontalSpan:new { width = MangaStyle.MARGIN },
-      pagerButton("\u{00AB}", 1, page, false, on_go),
+      pagerButton("\u{00AB}", 1, page, on_go),
       HorizontalSpan:new { width = PAGER_GAP },
-      pagerButton("\u{2039}", math.max(1, page - 1), page, false, on_go),
+      pagerButton("\u{2039}", math.max(1, page - 1), page, on_go),
       label,
-      pagerButton("\u{203A}", math.min(page_count, page + 1), page, true, on_go),
+      pagerButton("\u{203A}", math.min(page_count, page + 1), page, on_go),
       HorizontalSpan:new { width = PAGER_GAP },
-      pagerButton("\u{00BB}", page_count, page, false, on_go),
+      pagerButton("\u{00BB}", page_count, page, on_go),
     },
     MangaStyle.vspace(px(26)),
   }
