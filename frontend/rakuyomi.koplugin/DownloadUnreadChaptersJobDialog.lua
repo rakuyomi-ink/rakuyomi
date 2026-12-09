@@ -8,10 +8,13 @@ local DownloadUnreadChaptersJobDialog = BasicJobDialog:extend {
   error_prefix = _("An error occurred while downloading chapters"),
 }
 
+--- A plain function, not a method: BasicJobDialog calls
+--- `self.format_progress(data)`, the way a `format_progress` passed to
+--- `new` is called.
 --- @param data any
 --- @return string|nil
-function DownloadUnreadChaptersJobDialog:format_progress(data)
-  if not data or data.type == 'INITIALIZING' then
+function DownloadUnreadChaptersJobDialog.format_progress(data)
+  if not data or data.type == 'INITIALIZING' or data.downloaded == nil or data.total == nil then
     return nil
   end
 

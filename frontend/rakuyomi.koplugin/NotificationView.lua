@@ -118,12 +118,14 @@ function NotificationView:generateEmptyViewItemTable()
 end
 
 --- @param onReturnCallback fun()
+--- @return boolean shown false when the notifications could not be fetched:
+--- the caller should then stay open.
 function NotificationView:fetchAndShow(onReturnCallback)
   local response = Backend.getNotifications()
   if response.type == 'ERROR' then
     ErrorDialog:show(response.message)
 
-    return
+    return false
   end
 
   local notifications = response.body
@@ -138,6 +140,7 @@ function NotificationView:fetchAndShow(onReturnCallback)
   ---@diagnostic disable-next-line: inject-field
   widget.on_return_callback = onReturnCallback
   UIManager:show(widget)
+  return true
 end
 
 --- @private

@@ -345,6 +345,18 @@ local function scaledCover(path, w, h)
   return bb
 end
 
+--- Frees every cached cover. Called when rakuyomi closes, so its covers do
+--- not stay in memory while KOReader keeps running.
+function MangaStyle.clearCoverCache()
+  for key, bb in pairs(cover_cache) do
+    if bb.free then
+      bb:free()
+    end
+    cover_cache[key] = nil
+  end
+  cover_order = {}
+end
+
 --- The first character of `text`, whole even when it takes several bytes
 --- (Japanese, accented letters).
 local function firstCharacter(text)
@@ -659,15 +671,20 @@ function MangaStyle.chips(chips, width)
   return rows
 end
 
---- Rotates the screen the way KOReader's file manager does, for a rotation
---- asked for while a rakuyomi screen is on top (the file manager below
---- never gets that request). Returns true when the screen turned.
+--- Rotates the screen the way KOReader's reader or file manager does, for
+--- a rotation asked for while a rakuyomi screen is on top (the screen below
+--- never gets that request). Over an open chapter the reader turns too, so
+--- its pages are laid out again for the new orientation. Returns true when
+--- the screen turned.
 function MangaStyle.rotate(mode)
   if mode == nil or mode == Screen:getRotationMode() then
     return false
   end
+  local ReaderUI = require("apps/reader/readerui")
   local FileManager = require("apps/filemanager/filemanager")
-  if FileManager.instance then
+  if ReaderUI.instance and ReaderUI.instance.view then
+    ReaderUI.instance.view:onSetRotationMode(mode)
+  elseif FileManager.instance then
     FileManager.instance:onSetRotationMode(mode)
   else
     Screen:setRotationMode(mode)

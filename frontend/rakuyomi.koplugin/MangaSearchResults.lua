@@ -398,8 +398,14 @@ function MangaSearchResults:toggleLibrary(manga)
 
     local added = manga.in_library
     manga.in_library = not added
+    -- Show the new state at once: the details refresh below can fail or be
+    -- cancelled, and the row must not keep offering + ADD for a manga that
+    -- is already in the library.
+    self:updateItems()
 
-    if manga.in_library and Backend.getSettings().body.library_view_mode ~= 'base' then
+    local settings = Backend.getSettings()
+    local view_mode = settings.type == 'SUCCESS' and settings.body.library_view_mode or 'base'
+    if manga.in_library and view_mode ~= 'base' then
       if NetworkMgr:isConnected() then
         local cancel_id = Backend.createCancelId()
         local response, cancelled = LoadingDialog:showAndRun(
@@ -502,8 +508,9 @@ function MangaSearchResults:onContextMenuChoice(item)
               ui.on_return_callback = self.on_return_callback
               UIManager:show(ui)
             end
-            MangaInfoWidget:fetchAndShow(manga, onReturnCallback)
-            UIManager:close(self)
+            if MangaInfoWidget:fetchAndShow(manga, onReturnCallback) then
+              UIManager:close(self)
+            end
           end)
         end
       }

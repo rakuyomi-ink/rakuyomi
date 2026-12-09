@@ -187,7 +187,16 @@ function CbzDocument:_parseMetadata(json_content)
   return info
 end
 
+local registered_with = nil
+
+--- Registers this provider once per registry: KOReader calls the plugin's
+--- init for every file manager and reader started, and `addProvider` adds
+--- a new entry each time.
 function CbzDocument:register(registry)
+  if registered_with == registry then
+    return
+  end
+  registered_with = registry
   registry:addProvider("cbz", "application/vnd.comicbook+zip", self, 110)
 end
 

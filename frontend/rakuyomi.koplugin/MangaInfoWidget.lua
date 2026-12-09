@@ -308,10 +308,9 @@ function MangaInfoWidget:getStatusContent(width, manga)
     face = Style.face(26),
     width = inner_w,
     height = desc_h,
-    dialog = TextViewer:new {
-      title = _("Description"),
-      text = plainDescription(manga.description) or _("No description."),
-    },
+    -- The widget refreshed when the text scrolls: this screen. A TextViewer
+    -- built here would render a hidden full-screen bitmap on every open.
+    dialog = self,
     scroll = true,
     focused = false,
     parent = self,
@@ -454,10 +453,12 @@ end
 
 --- @param raw_manga Manga
 --- @param on_return_callback fun()|nil
+--- @return boolean shown false when the details could not be fetched or the
+--- user cancelled: the caller should then stay open.
 function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
   local response = self:refreshDetails(raw_manga.source.id, raw_manga.id)
   if response == nil then
-    return
+    return false
   end
 
   ---@diagnostic disable-next-line: redundant-parameter
@@ -468,6 +469,7 @@ function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
     on_return_callback = on_return_callback,
   }
   UIManager:show(widget)
+  return true
 end
 
 return MangaInfoWidget
