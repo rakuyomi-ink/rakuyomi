@@ -2,6 +2,7 @@ local ButtonDialog = require("widgets/MangaMenu")
 local UIManager = require("ui/uimanager")
 local InfoMessage = require("widgets/MangaNotice")
 local _ = require("gettext+")
+local T = require("ffi/util").template
 local addToPlaylist = require("handlers/addToPlaylist")
 local setReadingStatus = require("handlers/setReadingStatus")
 local NetworkMgr = require("ui/network/manager")
@@ -16,6 +17,7 @@ local Testing = require("testing")
 local Icons = require("Icons")
 local MangaInfoWidget = require("MangaInfoWidget")
 local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 local Trapper = require("ui/trapper")
 local format_languages = require("utils/formatLanguages")
 
@@ -101,7 +103,9 @@ function MangaSearchResults:searchAgain()
   dialog:onShowKeyboard()
 end
 
---- A row's right side: ADD, or IN LIBRARY to remove it again.
+--- A row's right side: ADD, or IN LIBRARY to remove it again. Black marks
+--- the state (in the library), not the action, so a page of results is not
+--- a column of black blocks.
 function MangaSearchResults:buildRow(item, inner_w)
   local manga = item.manga
   if not manga or manga.callback then
@@ -113,7 +117,7 @@ function MangaSearchResults:buildRow(item, inner_w)
     height = Style.px(72),
     size = 22,
     border = Style.px(4),
-    dark = not manga.in_library,
+    dark = manga.in_library,
     on_tap = function() self:toggleLibrary(manga) end,
   })
 end
@@ -169,7 +173,7 @@ function MangaSearchResults:generateItemTableFromSearchResults(results)
 
     local sub_parts = { source_text }
     if manga.last_read then
-      table.insert(sub_parts, _("read") .. " " .. calcLastReadText(manga.last_read))
+      table.insert(sub_parts, T(_("read %1"), timeAgo(manga.last_read)))
     end
     if manga.unread_chapters_count ~= nil and manga.unread_chapters_count > 0 then
       table.insert(sub_parts, manga.unread_chapters_count .. " " .. _("unread"))

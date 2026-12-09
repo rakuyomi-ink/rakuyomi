@@ -36,7 +36,7 @@ local ChapterListPopup = MangaList:extend {
   name = "chapter_list_popup",
   title = _("Chapters"),
   -- Chapter rows have no cover, so they are shorter than manga rows.
-  row_height = Style.px(118),
+  row_height = Style.px(100),
 }
 
 --- @class ChapterListPopupOpenOptions

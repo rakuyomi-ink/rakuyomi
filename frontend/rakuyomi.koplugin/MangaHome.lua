@@ -16,6 +16,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local logger = require("logger")
 local Screen = Device.screen
 local _ = require("gettext+")
+local T = require("ffi/util").template
 
 local Backend = require("Backend")
 local ChapterListing = require("ChapterListing")
@@ -27,7 +28,7 @@ local MangaNotes = require("MangaNotes")
 local NotificationView = require("NotificationView")
 local Style = require("widgets/MangaStyle")
 local keepAboveHomescreen = require("utils/keepAboveHomescreen")
-local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 
 local px = Style.px
 
@@ -121,11 +122,7 @@ end
 
 --- "read 3 days ago", or "read just now".
 local function readAgo(timestamp)
-  local text = calcLastReadText(timestamp, true)
-  if text == _("just now") then
-    return _("read just now")
-  end
-  return _("read") .. " " .. text .. " " .. _("ago")
+  return T(_("read %1"), timeAgo(timestamp))
 end
 
 --- Reads a list from the server, showing the error and returning an empty
@@ -575,7 +572,7 @@ function MangaHome:buildTitleBar(width)
   local buttons = {
     bell,
     Style.iconButton { icon = "appbar.search", on_tap = function() self:classic():openSearchMangasDialog() end },
-    Style.iconButton { icon = "appbar.menu", dark = true, on_tap = function() self:classic():openMenu() end },
+    Style.iconButton { icon = "appbar.menu", on_tap = function() self:classic():openMenu() end },
     -- Kindles without a Back key have no other way out of rakuyomi.
     Style.iconButton { icon = "close", on_tap = function() self:onClose() end },
   }

@@ -33,6 +33,7 @@ local MangaInfoWidget = require("MangaInfoWidget")
 local CheckboxDialog = require("CheckboxDialog")
 local Testing = require("testing")
 local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 local isBeforeChapter = require("utils/isBeforeChapter")
 local filterChaptersByLang = require("utils/filterChaptersByLang")
 local findLastRead = require("utils/findLastRead")
@@ -56,7 +57,7 @@ local ChapterListing = MangaList:extend {
   is_popout = false,
   title = _("Chapter listing"),
   -- Chapter rows have no cover, so they are shorter than manga rows.
-  row_height = Style.px(118),
+  row_height = Style.px(100),
 
   -- the manga we're listing
   manga = nil,
@@ -176,8 +177,10 @@ end
 -- The redesigned screen
 -- ---------------------------------------------------------------------------
 
+--- The manga's title is right below, in the header: the bar names the
+--- screen instead of repeating it.
 function ChapterListing:barLabel()
-  return self.manga and self.manga.title or ""
+  return _("Chapters")
 end
 
 --- Languages and scanlator, when the manga has a choice of either.
@@ -223,7 +226,7 @@ function ChapterListing:barButtons()
       on_tap = function() self:openFilterDialog() end,
     })
   end
-  table.insert(buttons, Style.iconButton { icon = "appbar.menu", dark = true, on_tap = function() self:openMenu() end })
+  table.insert(buttons, Style.iconButton { icon = "appbar.menu", on_tap = function() self:openMenu() end })
   return buttons
 end
 
@@ -277,7 +280,7 @@ function ChapterListing:buildHeader(width)
   local next_chapter = findLastRead(self.chapters)
   if next_chapter and not next_chapter.locked then
     table.insert(chips, {
-      text = (read > 0 and _("RESUME") or _("START")) .. " " .. shortName(next_chapter):upper(),
+      text = (read > 0 and _("RESUME") or _("START")) .. " " .. Style.upper(shortName(next_chapter)),
       dark = true,
       on_tap = function() self:readContinue(false) end,
     })
@@ -536,15 +539,17 @@ function ChapterListing.renderChapterItem(chapter, show_langs, show_scanlator)
   end
 
   -- For the redesigned list: a short title, one grey line, and a tag.
+  -- The server fills a missing title with "Unknown title"; the row shows
+  -- just the number instead.
   local title = shortName(chapter)
-  if chapter.title and chapter.title ~= "" and chapter.title ~= title then
+  if chapter.title and chapter.title ~= "" and chapter.title ~= title and chapter.title ~= "Unknown title" then
     title = title .. " \u{00B7} " .. chapter.title
   end
   local sub_parts = {}
   if chapter.last_read then
-    table.insert(sub_parts, _("read") .. " " .. calcLastReadText(chapter.last_read))
+    table.insert(sub_parts, ffiutil.template(_("read %1"), timeAgo(chapter.last_read)))
   elseif chapter.last_updated then
-    table.insert(sub_parts, os.date("%Y-%m-%d", chapter.last_updated))
+    table.insert(sub_parts, ffiutil.template(_("released %1"), timeAgo(chapter.last_updated)))
   end
   table.insert(sub_parts, chapter.downloaded and _("downloaded") or _("not downloaded"))
   if chapter.scanlator ~= nil and show_scanlator then
