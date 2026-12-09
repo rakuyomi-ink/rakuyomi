@@ -347,11 +347,11 @@ impl ChapterStorage {
     /// counter that went below zero would wrap around to an enormous size
     /// and make every later download evict everything.
     fn subtract_stored_size(&self, bytes: u64) {
-        let _ = self
-            .cached_storage_size
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                Some(current.saturating_sub(bytes))
-            });
+        let _ = self.cached_storage_size.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |current| Some(current.saturating_sub(bytes)),
+        );
     }
 
     /// tmpfs mount path — sibling of the download folder.
@@ -818,21 +818,19 @@ impl ChapterStorage {
     }
 
     fn chapter_files_iterator(&self) -> impl Iterator<Item = DirEntry> {
-        WalkDir::new(self.folder())
-            .into_iter()
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let extension = entry.path().extension()?;
-                let metadata = entry.metadata().ok()?;
+        WalkDir::new(self.folder()).into_iter().filter_map(|entry| {
+            let entry = entry.ok()?;
+            let extension = entry.path().extension()?;
+            let metadata = entry.metadata().ok()?;
 
-                if !metadata.is_file() || !matches!(extension.to_str(), Some(ext) if CHAPTER_FILE_EXTENSION.contains(&ext))
-                {
-                    return None;
-                }
+            if !metadata.is_file()
+                || !matches!(extension.to_str(), Some(ext) if CHAPTER_FILE_EXTENSION.contains(&ext))
+            {
+                return None;
+            }
 
-                Some(entry)
-
-            })
+            Some(entry)
+        })
     }
 
     // DEPRECATED: This function provides backwards compatibility for the old chapter path format.
