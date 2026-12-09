@@ -24,18 +24,9 @@ local T = require("ffi/util").template
 local LoadingDialog = require("LoadingDialog")
 local Backend = require("Backend")
 local ErrorDialog = require("ErrorDialog")
-local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 local Geom = require("ui/geometry")
 local LeftContainer = require("ui/widget/container/leftcontainer")
-
---- "just now", or "39 minutes ago", in full words.
-local function timeAgo(ts)
-  local text = calcLastReadText(ts, true)
-  if text == _("just now") then
-    return text
-  end
-  return text .. " " .. _("ago")
-end
 
 -- Sources write descriptions in Markdown; show them as plain text.
 local plainDescription = require("utils/plainMarkdown")
@@ -260,25 +251,36 @@ function MangaInfoWidget:getStatusContent(width, manga)
     info,
   }
 
-  -- Status, content rating and last update as three framed boxes.
-  local last_updated_text = _("N/A")
-  if manga.last_updated then
-    local ts = parse_iso8601(manga.last_updated)
-    if ts then
-      last_updated_text = timeAgo(ts)
-    end
+  -- Status, content rating and last update as framed boxes, a third of
+  -- the row each. A fact the source does not give is left out rather than
+  -- shown as N/A.
+  local fact_list = {}
+  if manga.status ~= nil and manga.status ~= PublishingStatus.Unknown then
+    table.insert(fact_list, { _("STATUS"), self:getStatus(manga) })
+  end
+  if manga.nsfw == MangaContentRating.Safe or manga.nsfw == MangaContentRating.Suggestive
+      or manga.nsfw == MangaContentRating.Nsfw then
+    table.insert(fact_list, { _("CONTENT"), self:getNSFW(manga) })
+  end
+  local updated_ts = manga.last_updated and parse_iso8601(manga.last_updated)
+  if updated_ts then
+    table.insert(fact_list, { _("UPDATED"), timeAgo(updated_ts) })
   end
   local gap = Style.GAP
   local box_w = math.floor((inner_w - 2 * gap) / 3)
-  local facts = HorizontalGroup:new {
-    align = "top",
-    HorizontalSpan:new { width = margin },
-    factBox(_("STATUS"), self:getStatus(manga), box_w),
-    HorizontalSpan:new { width = gap },
-    factBox(_("CONTENT"), self:getNSFW(manga), box_w),
-    HorizontalSpan:new { width = inner_w - 3 * box_w - gap },
-    factBox(_("UPDATED"), last_updated_text, box_w),
-  }
+  local facts = HorizontalGroup:new { align = "top", HorizontalSpan:new { width = margin } }
+  for i, fact in ipairs(fact_list) do
+    if i > 1 then
+      table.insert(facts, HorizontalSpan:new { width = gap })
+    end
+    table.insert(facts, factBox(fact[1], fact[2], box_w))
+  end
+  -- The row and the space under it, or nothing when no fact is known.
+  local facts_block = VerticalGroup:new { align = "left" }
+  if #fact_list > 0 then
+    table.insert(facts_block, facts)
+    table.insert(facts_block, Style.vspace(px(26)))
+  end
 
   local top = VerticalGroup:new {
     align = "left",
@@ -286,8 +288,7 @@ function MangaInfoWidget:getStatusContent(width, manga)
     Style.vspace(px(26)),
     header,
     Style.vspace(px(26)),
-    facts,
-    Style.vspace(px(26)),
+    facts_block,
     HorizontalGroup:new {
       HorizontalSpan:new { width = margin },
       VerticalGroup:new {
@@ -307,10 +308,9 @@ function MangaInfoWidget:getStatusContent(width, manga)
     face = Style.face(26),
     width = inner_w,
     height = desc_h,
-    dialog = TextViewer:new {
-      title = _("Description"),
-      text = plainDescription(manga.description) or _("No description."),
-    },
+    -- The widget refreshed when the text scrolls: this screen. A TextViewer
+    -- built here would render a hidden full-screen bitmap on every open.
+    dialog = self,
     scroll = true,
     focused = false,
     parent = self,
@@ -453,10 +453,12 @@ end
 
 --- @param raw_manga Manga
 --- @param on_return_callback fun()|nil
+--- @return boolean shown false when the details could not be fetched or the
+--- user cancelled: the caller should then stay open.
 function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
   local response = self:refreshDetails(raw_manga.source.id, raw_manga.id)
   if response == nil then
-    return
+    return false
   end
 
   ---@diagnostic disable-next-line: redundant-parameter
@@ -467,6 +469,7 @@ function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
     on_return_callback = on_return_callback,
   }
   UIManager:show(widget)
+  return true
 end
 
 return MangaInfoWidget

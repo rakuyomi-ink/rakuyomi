@@ -78,6 +78,11 @@ function ContinueReading.open(manga, options)
       UIManager:show(InfoMessage:new { text = _("Sadly, no next chapter available! :c") })
       return
     end
+    -- As in the chapter list: a locked chapter cannot be downloaded.
+    if chapter_to_open.locked then
+      UIManager:show(InfoMessage:new { text = _("Chapter is locked") })
+      return
+    end
 
     local function openContinueReading()
       local response_s = Backend.getSettings()

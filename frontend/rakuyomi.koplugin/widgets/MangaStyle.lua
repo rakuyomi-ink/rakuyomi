@@ -16,6 +16,8 @@ local TextWidget = require("ui/widget/textwidget")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local Screen = require("device").screen
+local T = require("ffi/util").template
+local _ = require("gettext+")
 
 --- The manga look shared by the redesigned screens: black ink on white
 --- paper, thick rules, comic-panel frames with a hard shadow, black tags.
@@ -72,6 +74,22 @@ function MangaStyle.text(options)
     max_width = options.max_width,
     padding = 0,
   }
+end
+
+--- `text` in capitals, accented and other non-ASCII letters included
+--- (Lua's own string.upper only changes a to z).
+--- @param text string|nil
+--- @return string
+function MangaStyle.upper(text)
+  text = text or ""
+  local ok, Utf8Proc = pcall(require, "ffi/utf8proc")
+  if ok and Utf8Proc.uppercase_dumb then
+    local done, upper = pcall(Utf8Proc.uppercase_dumb, text)
+    if done and upper then
+      return upper
+    end
+  end
+  return text:upper()
 end
 
 --- A full-width black rule.
@@ -188,9 +206,12 @@ function MangaStyle.textButton(options)
   return box
 end
 
---- A black tag such as "12 NEW". `outline` gives a white tag with a frame.
---- `outline`: white with a black border. `soft`: filled grey, a stamp like
---- the black one but quieter (READ next to RESUME). Otherwise filled black.
+--- A tag such as "12 NEW": filled black, or white with a black frame when
+--- `outline`, or filled grey when `soft` (a quieter stamp, READ next to
+--- RESUME). Square, like every other frame.
+--- @param text string
+--- @param outline boolean|nil
+--- @param soft boolean|nil
 function MangaStyle.tag(text, outline, soft)
   local background = MangaStyle.INK
   if outline then
@@ -202,7 +223,6 @@ function MangaStyle.tag(text, outline, soft)
     bordersize = outline and px(3) or 0,
     color = MangaStyle.INK,
     background = background,
-    radius = px(6),
     padding = px(8),
     padding_left = px(14),
     padding_right = px(14),
@@ -216,9 +236,6 @@ function MangaStyle.tag(text, outline, soft)
   }
 end
 
---- A comic panel: `content` in a thick black frame with a hard black shadow
---- down and to the right. `width` and `height` include the frame, not the
---- shadow.
 --- A solid black block of `width` x `height`, offset down and right by
 --- `shadow`: the hard shadow behind panels and popups.
 local function shadowBlock(width, height, shadow)
@@ -254,6 +271,10 @@ function MangaStyle.stylePopup(popup)
   movable._manga_styled = true
 end
 
+--- A comic panel: `content` in a thick black frame with a hard black shadow
+--- down and to the right. `width` and `height` include the frame, not the
+--- shadow.
+--- @param shadow number|nil defaults to MangaStyle.SHADOW
 function MangaStyle.panel(content, width, height, shadow)
   shadow = shadow or MangaStyle.SHADOW
   local framed = FrameContainer:new {
@@ -324,14 +345,27 @@ local function scaledCover(path, w, h)
   return bb
 end
 
+--- Frees every cached cover. Called when rakuyomi closes, so its covers do
+--- not stay in memory while KOReader keeps running.
+function MangaStyle.clearCoverCache()
+  for key, bb in pairs(cover_cache) do
+    if bb.free then
+      bb:free()
+    end
+    cover_cache[key] = nil
+  end
+  cover_order = {}
+end
+
 --- The first character of `text`, whole even when it takes several bytes
 --- (Japanese, accented letters).
 local function firstCharacter(text)
   return (text or ""):match("^[%z\1-\127\194-\244][\128-\191]*") or "?"
 end
 
---- A cover image in a black frame, or a grey panel with the first letter of
---- `title` when there is no saved cover.
+--- A cover image in a black frame, or the first letter of `title` on white
+--- when there is no saved cover. White rather than grey: e-ink can only
+--- show mid grey as a dither pattern.
 --- @param cover string|nil the manga's "file://" cover address
 function MangaStyle.cover(cover, title, w, h)
   local inner_w, inner_h = w - 2 * px(4), h - 2 * px(4)
@@ -348,10 +382,10 @@ function MangaStyle.cover(cover, title, w, h)
     content = FrameContainer:new {
       bordersize = 0,
       padding = 0,
-      background = MangaStyle.SUBTLE,
+      background = MangaStyle.PAPER,
       CenterContainer:new {
         dimen = Geom:new { w = inner_w, h = inner_h },
-        MangaStyle.text { text = firstCharacter(title):upper(), size = 30, bold = true, color = MangaStyle.PAPER },
+        MangaStyle.text { text = MangaStyle.upper(firstCharacter(title)), size = 30, bold = true },
       },
     }
   end
@@ -388,7 +422,7 @@ function MangaStyle.titleBar(options)
       back,
       HorizontalSpan:new { width = MangaStyle.GAP },
       MangaStyle.text {
-        text = (options.label or ""):upper(),
+        text = MangaStyle.upper(options.label),
         size = 30,
         bold = true,
         max_width = room - back:getSize().w - MangaStyle.GAP,
@@ -489,7 +523,6 @@ function MangaStyle.startClock(widget, redraw)
   UIManager:scheduleIn(60 - os.time() % 60 + 1, tick)
 end
 
---- Stops the clock started by startClock.
 --- Keeps the status strip of a `titleBar` built for `width` current on a
 --- screen that is not a MangaList: only the strip is rebuilt each minute.
 function MangaStyle.keepBarClock(widget, bar, width)
@@ -501,6 +534,7 @@ function MangaStyle.keepBarClock(widget, bar, width)
   end)
 end
 
+--- Stops the clock started by startClock.
 function MangaStyle.stopClock(widget)
   if widget._manga_clock then
     require("ui/uimanager"):unschedule(widget._manga_clock)
@@ -516,7 +550,6 @@ local PAGER_GAP = px(12)
 local function askForPage(page_count, on_go)
   local UIManager = require("ui/uimanager")
   local InputDialog = require("ui/widget/inputdialog")
-  local _ = require("gettext+")
   local dialog
   dialog = InputDialog:new {
     title = string.format(_("Go to page (1 to %d)"), page_count),
@@ -567,7 +600,7 @@ function MangaStyle.pager(options)
   local label = CenterContainer:new {
     dimen = Geom:new { w = label_w, h = PAGER_BUTTON_H },
     MangaStyle.text {
-      text = string.format("PAGE %d OF %d", page, page_count),
+      text = T(_("PAGE %1 OF %2"), page, page_count),
       size = 26,
       bold = true,
       max_width = label_w,
@@ -637,15 +670,20 @@ function MangaStyle.chips(chips, width)
   return rows
 end
 
---- Rotates the screen the way KOReader's file manager does, for a rotation
---- asked for while a rakuyomi screen is on top (the file manager below
---- never gets that request). Returns true when the screen turned.
+--- Rotates the screen the way KOReader's reader or file manager does, for
+--- a rotation asked for while a rakuyomi screen is on top (the screen below
+--- never gets that request). Over an open chapter the reader turns too, so
+--- its pages are laid out again for the new orientation. Returns true when
+--- the screen turned.
 function MangaStyle.rotate(mode)
   if mode == nil or mode == Screen:getRotationMode() then
     return false
   end
+  local ReaderUI = require("apps/reader/readerui")
   local FileManager = require("apps/filemanager/filemanager")
-  if FileManager.instance then
+  if ReaderUI.instance and ReaderUI.instance.view then
+    ReaderUI.instance.view:onSetRotationMode(mode)
+  elseif FileManager.instance then
     FileManager.instance:onSetRotationMode(mode)
   else
     Screen:setRotationMode(mode)

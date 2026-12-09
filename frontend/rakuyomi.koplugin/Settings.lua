@@ -617,7 +617,7 @@ function Settings:init()
       if #vertical_group > 0 then
         table.insert(vertical_group, Style.vspace(Style.px(30)))
       end
-      table.insert(vertical_group, Style.text { text = definition.title:upper(), size = 24, bold = true })
+      table.insert(vertical_group, Style.text { text = Style.upper(definition.title), size = 24, bold = true })
       table.insert(vertical_group, Style.vspace(Style.px(8)))
       table.insert(vertical_group, Style.rule(self.item_width, Style.RULE))
     elseif definition.type == 'label' then

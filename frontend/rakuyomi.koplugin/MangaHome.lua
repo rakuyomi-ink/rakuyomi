@@ -16,6 +16,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local logger = require("logger")
 local Screen = Device.screen
 local _ = require("gettext+")
+local T = require("ffi/util").template
 
 local Backend = require("Backend")
 local ChapterListing = require("ChapterListing")
@@ -27,7 +28,7 @@ local MangaNotes = require("MangaNotes")
 local NotificationView = require("NotificationView")
 local Style = require("widgets/MangaStyle")
 local keepAboveHomescreen = require("utils/keepAboveHomescreen")
-local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 
 local px = Style.px
 
@@ -121,11 +122,7 @@ end
 
 --- "read 3 days ago", or "read just now".
 local function readAgo(timestamp)
-  local text = calcLastReadText(timestamp, true)
-  if text == _("just now") then
-    return _("read just now")
-  end
-  return _("read") .. " " .. text .. " " .. _("ago")
+  return T(_("read %1"), timeAgo(timestamp))
 end
 
 --- Reads a list from the server, showing the error and returning an empty
@@ -237,7 +234,7 @@ end
 function MangaHome:init()
   self.dimen = Geom:new { x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
   if Device:hasKeys() then
-    self.key_events = { Close = { { Device.input.group.Back } } }
+    self.key_events = { GoBack = { { Device.input.group.Back } } }
   end
   self.ges_events = {
     Swipe = { GestureRange:new { ges = "swipe", range = function() return self.dimen end } },
@@ -408,6 +405,8 @@ function MangaHome:classic()
     end
     if not no_exit then
       LibraryView.stopServerWhenIdle()
+      -- Leaving rakuyomi: no screen of it draws a cover any more.
+      Style.clearCoverCache()
     end
   end
 
@@ -430,6 +429,20 @@ function MangaHome:classic()
   -- A new status moves the manga to another tab: ask the server again.
   function proxy.onStatusChanged()
     home:refresh()
+  end
+
+  -- Menus that go back "to the library" (remove, refresh, details, search,
+  -- settings...) come back to this home as it was: the same tab, page,
+  -- category and search, not READING, page 1.
+  function proxy.fetchAndShow(_proxy, target_playlist, on_after_open)
+    local state = { tab = home.tab, page = home.page, category = home.category, keyword = home.keyword }
+    if target_playlist then
+      state.playlist = target_playlist
+    end
+    MangaHome.show(state)
+    if on_after_open then
+      on_after_open()
+    end
   end
 
   return proxy
@@ -474,6 +487,19 @@ function MangaHome:onClose()
   return true
 end
 
+--- The Back key steps back like the arrow in the title bar: out of a search,
+--- then out of a category, and only then out of rakuyomi.
+function MangaHome:onGoBack()
+  if self.keyword and self.keyword ~= "" then
+    self:clearKeyword()
+  elseif self.category then
+    self:openCategory(nil)
+  else
+    self:onClose()
+  end
+  return true
+end
+
 --- Reopens the home where it is now, for screens that return to it.
 function MangaHome:reopenCallback()
   local state = { tab = self.tab, page = self.page, category = self.category, keyword = self.keyword }
@@ -511,8 +537,9 @@ end
 function MangaHome:openNotifications()
   local reopen = self:reopenCallback()
   Trapper:wrap(function()
-    NotificationView:fetchAndShow(reopen)
-    self:classic():onClose(true)
+    if NotificationView:fetchAndShow(reopen) then
+      self:classic():onClose(true)
+    end
   end)
 end
 
@@ -575,7 +602,7 @@ function MangaHome:buildTitleBar(width)
   local buttons = {
     bell,
     Style.iconButton { icon = "appbar.search", on_tap = function() self:classic():openSearchMangasDialog() end },
-    Style.iconButton { icon = "appbar.menu", dark = true, on_tap = function() self:classic():openMenu() end },
+    Style.iconButton { icon = "appbar.menu", on_tap = function() self:classic():openMenu() end },
     -- Kindles without a Back key have no other way out of rakuyomi.
     Style.iconButton { icon = "close", on_tap = function() self:onClose() end },
   }

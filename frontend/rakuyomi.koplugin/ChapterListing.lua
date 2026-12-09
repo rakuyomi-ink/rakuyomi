@@ -33,6 +33,7 @@ local MangaInfoWidget = require("MangaInfoWidget")
 local CheckboxDialog = require("CheckboxDialog")
 local Testing = require("testing")
 local calcLastReadText = require("utils/calcLastReadText")
+local timeAgo = require("utils/timeAgo")
 local isBeforeChapter = require("utils/isBeforeChapter")
 local filterChaptersByLang = require("utils/filterChaptersByLang")
 local findLastRead = require("utils/findLastRead")
@@ -56,7 +57,7 @@ local ChapterListing = MangaList:extend {
   is_popout = false,
   title = _("Chapter listing"),
   -- Chapter rows have no cover, so they are shorter than manga rows.
-  row_height = Style.px(118),
+  row_height = Style.px(100),
 
   -- the manga we're listing
   manga = nil,
@@ -107,14 +108,19 @@ function ChapterListing:readSettings()
 end
 
 --- Fetches the cached chapter list from the backend and updates the menu items.
-function ChapterListing:updateChapterList()
-  if #self.raw_chapters < 1 then
+--- @param force boolean|nil fetch the list again even when one is loaded:
+--- after a refresh, a bulk mark or a download, the chapters changed on the
+--- backend. When that fetch fails, the list already shown stays.
+function ChapterListing:updateChapterList(force)
+  if force or #self.raw_chapters < 1 then
     local response = Backend.listCachedChapters(self.manga.source.id, self.manga.id)
 
     if response.type == 'ERROR' then
       ErrorDialog:show(response.message)
 
-      return
+      if #self.raw_chapters < 1 then
+        return
+      end
     else
       self.raw_chapters = response.body
       self._refresh_langs_selected = true
@@ -176,8 +182,10 @@ end
 -- The redesigned screen
 -- ---------------------------------------------------------------------------
 
+--- The manga's title is right below, in the header: the bar names the
+--- screen instead of repeating it.
 function ChapterListing:barLabel()
-  return self.manga and self.manga.title or ""
+  return _("Chapters")
 end
 
 --- Languages and scanlator, when the manga has a choice of either.
@@ -223,7 +231,7 @@ function ChapterListing:barButtons()
       on_tap = function() self:openFilterDialog() end,
     })
   end
-  table.insert(buttons, Style.iconButton { icon = "appbar.menu", dark = true, on_tap = function() self:openMenu() end })
+  table.insert(buttons, Style.iconButton { icon = "appbar.menu", on_tap = function() self:openMenu() end })
   return buttons
 end
 
@@ -277,7 +285,7 @@ function ChapterListing:buildHeader(width)
   local next_chapter = findLastRead(self.chapters)
   if next_chapter and not next_chapter.locked then
     table.insert(chips, {
-      text = (read > 0 and _("RESUME") or _("START")) .. " " .. shortName(next_chapter):upper(),
+      text = (read > 0 and _("RESUME") or _("START")) .. " " .. Style.upper(shortName(next_chapter)),
       dark = true,
       on_tap = function() self:readContinue(false) end,
     })
@@ -536,15 +544,17 @@ function ChapterListing.renderChapterItem(chapter, show_langs, show_scanlator)
   end
 
   -- For the redesigned list: a short title, one grey line, and a tag.
+  -- The server fills a missing title with "Unknown title"; the row shows
+  -- just the number instead.
   local title = shortName(chapter)
-  if chapter.title and chapter.title ~= "" and chapter.title ~= title then
+  if chapter.title and chapter.title ~= "" and chapter.title ~= title and chapter.title ~= "Unknown title" then
     title = title .. " \u{00B7} " .. chapter.title
   end
   local sub_parts = {}
   if chapter.last_read then
-    table.insert(sub_parts, _("read") .. " " .. calcLastReadText(chapter.last_read))
+    table.insert(sub_parts, ffiutil.template(_("read %1"), timeAgo(chapter.last_read)))
   elseif chapter.last_updated then
-    table.insert(sub_parts, os.date("%Y-%m-%d", chapter.last_updated))
+    table.insert(sub_parts, ffiutil.template(_("released %1"), timeAgo(chapter.last_updated)))
   end
   table.insert(sub_parts, chapter.downloaded and _("downloaded") or _("not downloaded"))
   if chapter.scanlator ~= nil and show_scanlator then
@@ -756,6 +766,7 @@ function ChapterListing:revokeChapter(chapter, hide_notify)
 
     if revoke_chapter_response then
       chapter.downloaded = false
+      chapter.file = nil
       self:updateItems()
     end
 
@@ -848,7 +859,7 @@ function ChapterListing:refreshChapters()
       return
     end
 
-    self:updateChapterList()
+    self:updateChapterList(true)
   end)
 end
 
@@ -940,8 +951,14 @@ end
 ---@param retried boolean|nil Whether this call is the retry after a Wi-Fi reconnect.
 function ChapterListing:downloadChapter(chapter, download_job, callback, retried)
   Trapper:wrap(function()
+    -- A file found by an earlier preload, if it is still there: a chapter
+    -- removed or revoked since then is downloaded again instead.
     if chapter.file ~= nil then
-      return callback(chapter.file)
+      local lfs = require("libs/libkoreader-lfs")
+      if lfs.attributes(chapter.file, "mode") == "file" then
+        return callback(chapter.file)
+      end
+      chapter.file = nil
     end
     -- If the download job we have is already invalid (internet problems, for example),
     -- spawn a new job before proceeding.
@@ -1299,11 +1316,14 @@ function ChapterListing:openMenu()
           Trapper:wrap(function()
             local onReturnCallback = function()
               Trapper:wrap(function()
-                self:fetchAndShow(self.manga, self.on_return_callback, self.accept_cached_results)
+                -- Back from the details: the cached chapters will do if a
+                -- refresh fails.
+                self:fetchAndShow(self.manga, self.on_return_callback, true)
               end)
             end
-            MangaInfoWidget:fetchAndShow(self.manga, onReturnCallback)
-            UIManager:close(self)
+            if MangaInfoWidget:fetchAndShow(self.manga, onReturnCallback) then
+              UIManager:close(self)
+            end
           end)
         end
       }
@@ -1324,8 +1344,10 @@ function ChapterListing:openMenu()
         callback = function()
           UIManager:close(dialog)
 
+          -- Marking is local: reload the list from the backend, which
+          -- works offline too, rather than refresh from the source.
           ChapterListing:openMarkDialog(self.manga, true, function()
-            self:refreshChapters()
+            self:updateChapterList(true)
           end)
         end
       },
@@ -1335,7 +1357,7 @@ function ChapterListing:openMenu()
           UIManager:close(dialog)
 
           ChapterListing:openMarkDialog(self.manga, false, function()
-            self:refreshChapters()
+            self:updateChapterList(true)
           end)
         end
       }
@@ -1418,7 +1440,7 @@ end
 
 function ChapterListing:openTrackingMenu()
   TrackingMenu.openTrackingMenu(self.manga, function()
-    self:updateChapterList()
+    self:updateChapterList(true)
   end)
 end
 
@@ -1575,7 +1597,7 @@ function ChapterListing:onDownloadUnreadChapters()
                 show_parent = self,
                 job = job,
                 dismiss_callback = function()
-                  self:updateChapterList()
+                  self:updateChapterList(true)
                 end
               })
 
@@ -1650,7 +1672,7 @@ function ChapterListing:onDownloadSpecificChapters()
                 show_parent = self,
                 job = job,
                 dismiss_callback = function()
-                  self:updateChapterList()
+                  self:updateChapterList(true)
                 end
               })
 
