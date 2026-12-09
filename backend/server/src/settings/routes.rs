@@ -44,12 +44,12 @@ async fn update_settings(
 ) -> Result<Json<UpdateableSettings>, AppError> {
     let mut chapter_storage = chapter_storage.lock().await;
     let mut settings = settings.lock().await;
-    usecases::update_settings(&mut settings, &settings_path, updateable_settings)?;
 
-    shared::tls::set_proxy_url(settings.proxy_url.clone());
-
-    // Update the chapter storage for the new storage path
-    if let Some(storage_path) = settings.storage_path.as_ref() {
+    // Switch the chapter storage first, and save the settings only once the
+    // new folder is usable: a path that cannot be created must not be
+    // written to the settings file.
+    let previous_path = chapter_storage.downloads_path();
+    if let Some(storage_path) = updateable_settings.storage_path() {
         chapter_storage
             .set_downloads_folder_path(storage_path.clone())
             .with_context(|| {
@@ -59,6 +59,16 @@ async fn update_settings(
                 )
             })?;
     }
+
+    let saved = usecases::update_settings(&mut settings, &settings_path, updateable_settings);
+    if saved.is_err() {
+        // Nothing was saved: keep using the folder the settings file names.
+        let _ = chapter_storage.set_downloads_folder_path(previous_path);
+    }
+    saved?;
+
+    shared::tls::set_proxy_url(settings.proxy_url.clone());
+    chapter_storage.set_storage_size_limit(settings.storage_size_limit.0);
 
     Ok(Json(UpdateableSettings::from(&*settings)))
 }

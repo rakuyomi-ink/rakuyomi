@@ -461,7 +461,9 @@ pub fn get_data(
     .context("request is not in sent state")?;
 
     let bytes = response.body.as_ref().context("response body not found")?;
-    if response.bytes_read + size >= bytes.len() {
+    // Reads `size` bytes from where the last read stopped; a read past the
+    // end of the body writes nothing rather than panicking.
+    if response.bytes_read + size <= bytes.len() {
         let slice = bytes[response.bytes_read..response.bytes_read + size].to_owned();
 
         response.bytes_read += size;
@@ -526,9 +528,9 @@ pub fn get_status_code(
     }
     .context("request is not in sent state")?;
 
-    let status_code = response.status_code.as_u16() as i64;
-
-    Ok(wasm_store.store_std_value(Value::from(status_code).into(), None) as i32)
+    // The status itself, as Aidoku returns it, not a handle to a stored
+    // value: sources read it as a plain number (aidoku-rs `status_code()`).
+    Ok(response.status_code.as_u16() as i32)
 }
 #[aidoku_wasm_function]
 fn json(mut caller: Caller<'_, WasmStore>, request_descriptor_i32: i32) -> Result<i32> {

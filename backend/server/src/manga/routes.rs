@@ -211,9 +211,12 @@ async fn delete_file(
 ) -> Result<Json<()>, AppError> {
     let chapter_storage = chapter_storage.lock().await;
 
-    let _ = chapter_storage.delete_filename(filename, false).await;
-
-    Ok(Json(()))
+    match chapter_storage.delete_filename(filename, false).await {
+        Ok(()) => Ok(Json(())),
+        // Already gone: the caller has what it asked for.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Json(())),
+        Err(e) => Err(e.into()),
+    }
 }
 async fn sync_database(
     StateExtractor(State {
@@ -387,7 +390,9 @@ async fn add_manga_to_library(
 ) -> Result<Json<()>, AppError> {
     let manga_id = MangaId::from(params);
 
-    let settings = settings.lock().await;
+    // A copy: the settings lock is not held while the database works or
+    // while the storage and source locks are taken below.
+    let settings = settings.lock().await.clone();
 
     usecases::add_manga_to_library(&database, manga_id).await?;
 
@@ -395,7 +400,6 @@ async fn add_manga_to_library(
         let db = database.clone();
         let cs = chapter_storage.lock().await.clone();
         let sm = source_manager.lock().await.clone();
-        let settings = settings.clone();
 
         tokio::spawn(async move {
             shared::usecases::run_manga_cron(&db, &cs, &sm, &settings).await;
@@ -984,8 +988,9 @@ async fn sync_tracking_bindings(
     Json(body): Json<SyncTrackingBindingsBody>,
 ) -> Result<Json<Vec<TrackingSyncResult>>, AppError> {
     let manga_id = MangaId::from(params);
-    let mut settings = settings.lock().await;
+    // Chapter storage before settings, the order every route locks them in.
     let chapter_storage = chapter_storage.lock().await;
+    let mut settings = settings.lock().await;
 
     let results = usecases::sync_manga_tracking(
         &database,

@@ -1403,7 +1403,7 @@ function LibraryView:startCleaner(modeInvalid)
       text = string.format(
         _("Found %d files.") .. "\n\n" ..
         _("Total size %s.") .. "\n\n" ..
-        _("RendOnly file .cbz and .epub scan."),
+        _("Only .cbz and .epub files are scanned."),
         #filenames,
         total_size
       ),
@@ -1417,17 +1417,26 @@ function LibraryView:startCleaner(modeInvalid)
         }
         UIManager:show(progressbar_dialog)
 
+        -- One file that cannot be deleted does not stop the others.
+        local failed = 0
+        local last_error = nil
         for i, filename in ipairs(filenames) do
           local response_f = Backend.removeFile(filename)
           if response_f.type == 'ERROR' then
-            ErrorDialog:show(response_f.message)
-            return
+            failed = failed + 1
+            last_error = response_f.message
           end
           progressbar_dialog:reportProgress(i)
           progressbar_dialog:redrawProgressbarIfNeeded()
         end
 
         progressbar_dialog:close()
+
+        if failed > 0 then
+          ErrorDialog:show(string.format(_("Could not delete %d of %d files."), failed, #filenames)
+            .. "\n\n" .. (last_error or ""))
+          return
+        end
 
         UIManager:show(InfoMessage:new {
           text = string.format(_("Cleaned free %s storage"), total_size)
