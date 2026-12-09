@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::{fs, future::Future};
 
 use anyhow::{anyhow, Context, Result};
@@ -22,25 +22,36 @@ use crate::source::decode_image::{decode_argb_to_rgb, decode_image_fast};
 
 const CHAPTER_FILE_EXTENSION: [&str; 2] = ["cbz", "epub"];
 
+/// Where chapters are stored, and how much room they may take.
+///
+/// Clones share the folder path, the size limit and the size counter, so a
+/// download job working on a clone follows a change made in the settings
+/// while it runs: the finished chapter lands in the new folder and is
+/// counted against the new limit.
 pub struct ChapterStorage {
-    /// Always the persistent download path — never changes.
-    downloads_folder_path: PathBuf,
+    /// The persistent download folder. Shared by every clone.
+    downloads_folder_path: Arc<RwLock<PathBuf>>,
     ram_enabled: bool,
     tmpfs_mount_error: Option<String>,
-    storage_size_limit: Size,
+    /// The size limit in bytes. Shared by every clone.
+    storage_size_limit: Arc<AtomicU64>,
     cached_storage_size: Arc<AtomicU64>,
 }
 
 impl Clone for ChapterStorage {
     fn clone(&self) -> Self {
         Self {
-            downloads_folder_path: self.downloads_folder_path.clone(),
+            downloads_folder_path: Arc::clone(&self.downloads_folder_path),
             ram_enabled: self.ram_enabled,
             tmpfs_mount_error: self.tmpfs_mount_error.clone(),
-            storage_size_limit: self.storage_size_limit,
+            storage_size_limit: Arc::clone(&self.storage_size_limit),
             cached_storage_size: Arc::clone(&self.cached_storage_size),
         }
     }
+}
+
+fn size_to_bytes(size: Size) -> u64 {
+    size.bytes().max(0) as u64
 }
 
 impl ChapterStorage {
@@ -67,10 +78,10 @@ impl ChapterStorage {
         }
 
         let storage = Self {
-            downloads_folder_path,
+            downloads_folder_path: Arc::new(RwLock::new(downloads_folder_path)),
             ram_enabled,
             tmpfs_mount_error: None,
-            storage_size_limit,
+            storage_size_limit: Arc::new(AtomicU64::new(size_to_bytes(storage_size_limit))),
             cached_storage_size: Arc::new(AtomicU64::new(0)),
         };
         storage.cached_storage_size.store(
@@ -320,21 +331,42 @@ impl ChapterStorage {
         Ok(false)
     }
 
-    /// tmpfs mount path — sibling of `downloads_folder_path`.
-    pub fn tmpfs_path(&self) -> PathBuf {
+    /// The current persistent download folder.
+    fn folder(&self) -> PathBuf {
         self.downloads_folder_path
-            .parent()
-            .unwrap_or(&self.downloads_folder_path)
-            .join("tmpfs")
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn size_limit(&self) -> Size {
+        Size::from_bytes(self.storage_size_limit.load(Ordering::Relaxed))
+    }
+
+    /// Lowers the size counter by `bytes`, stopping at zero: an unsigned
+    /// counter that went below zero would wrap around to an enormous size
+    /// and make every later download evict everything.
+    fn subtract_stored_size(&self, bytes: u64) {
+        let _ = self
+            .cached_storage_size
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(bytes))
+            });
+    }
+
+    /// tmpfs mount path — sibling of the download folder.
+    pub fn tmpfs_path(&self) -> PathBuf {
+        let folder = self.folder();
+        folder.parent().unwrap_or(&folder).join("tmpfs")
     }
 
     /// Persistent downloads storage path.
-    pub fn downloads_path(&self) -> &PathBuf {
-        &self.downloads_folder_path
+    pub fn downloads_path(&self) -> PathBuf {
+        self.folder()
     }
 
     pub fn collect_all_files(&self, depth: usize) -> std::collections::HashSet<PathBuf> {
-        WalkDir::new(&self.downloads_folder_path)
+        WalkDir::new(self.folder())
             .max_depth(depth)
             .into_iter()
             .filter_map(Result::ok)
@@ -361,7 +393,7 @@ impl ChapterStorage {
                 ));
             }
         } else {
-            self.downloads_folder_path.clone()
+            self.folder()
         };
 
         let file_path = parent.join(&filename);
@@ -373,8 +405,14 @@ impl ChapterStorage {
                 "path traversal denied",
             ));
         }
-        // Get metadata before removal
-        let file_size = if tmpfs {
+        // Get metadata before removal. Only persistent chapter files are in
+        // the size counter: not tmpfs files, and not the `.errors` sidecars
+        // stored next to chapters.
+        let is_chapter_file = file_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| CHAPTER_FILE_EXTENSION.contains(&ext));
+        let file_size = if tmpfs || !is_chapter_file {
             None
         } else {
             std::fs::metadata(&file_path).ok().map(|m| m.len())
@@ -388,7 +426,7 @@ impl ChapterStorage {
 
         // Update cache only after successful removal
         if let Some(size) = file_size {
-            self.cached_storage_size.fetch_sub(size, Ordering::Relaxed);
+            self.subtract_stored_size(size);
         }
 
         Ok(())
@@ -402,7 +440,7 @@ impl ChapterStorage {
 
         let encoded_hash = URL_SAFE_NO_PAD.encode(hasher.finalize());
 
-        let poster_dir = self.downloads_folder_path.join(".posters");
+        let poster_dir = self.folder().join(".posters");
 
         let file = poster_dir.join(format!("{}.jpg", encoded_hash));
 
@@ -429,7 +467,7 @@ impl ChapterStorage {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<Request>>,
     {
-        let poster_dir = self.downloads_folder_path.join(".posters");
+        let poster_dir = self.folder().join(".posters");
         tokio::fs::create_dir_all(&poster_dir).await?;
 
         let file = self.path_for_poster(manga_id);
@@ -601,14 +639,17 @@ impl ChapterStorage {
         errors: &Vec<crate::chapter_downloader::DownloadError>,
         use_ram: bool,
     ) -> Result<PathBuf> {
+        // A chapter kept in RAM (tmpfs) does not use the download folder: it
+        // neither counts against the limit nor evicts downloaded chapters.
+        let to_ram = use_ram && self.ram_enabled;
         let mut current_size = self.cached_storage_size();
         let persisted_chapter_size = Size::from_bytes(temporary_file.as_file().metadata()?.len());
+        let storage_size_limit = self.size_limit();
 
-        while current_size + persisted_chapter_size > self.storage_size_limit {
+        while !to_ram && current_size + persisted_chapter_size > storage_size_limit {
             debug!(
-                "persist_chapter: current storage is {current_size}/{}, new persisted chapter is \
-                {persisted_chapter_size}, attempting to evict",
-                self.storage_size_limit
+                "persist_chapter: current storage is {current_size}/{storage_size_limit}, new \
+                persisted chapter is {persisted_chapter_size}, attempting to evict"
             );
 
             let evicted_size = self
@@ -616,7 +657,7 @@ impl ChapterStorage {
                 .await
                 .with_context(|| format!(
                     "while attempting to bring the storage size under the {} limit (current size: {}, persisted chapter size: {})",
-                    self.storage_size_limit,
+                    storage_size_limit,
                     current_size,
                     persisted_chapter_size,
                 ))?;
@@ -624,18 +665,31 @@ impl ChapterStorage {
             let evicted_bytes = evicted_size.bytes() as u64;
             let current_bytes = current_size.bytes() as u64;
             current_size = Size::from_bytes(current_bytes.saturating_sub(evicted_bytes));
-            self.cached_storage_size
-                .fetch_sub(evicted_bytes, Ordering::Relaxed);
+            self.subtract_stored_size(evicted_bytes);
         }
 
         // Persist using the new path format
         let path = self.path_for_chapter(id, is_novel, use_ram);
-        temporary_file.persist(&path)?;
+        if let Err(err) = temporary_file.persist(&path) {
+            // The download folder changed while this chapter downloaded and
+            // the new one is on another filesystem, where a rename cannot
+            // reach: copy it instead. The temporary file is removed when
+            // `err.file` is dropped.
+            std::fs::copy(err.file.path(), &path).with_context(|| {
+                format!(
+                    "while storing the chapter at {} (rename failed: {})",
+                    path.display(),
+                    err.error
+                )
+            })?;
+        }
 
         // Update cache with new file size
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            self.cached_storage_size
-                .fetch_add(metadata.len(), Ordering::Relaxed);
+        if !to_ram {
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                self.cached_storage_size
+                    .fetch_add(metadata.len(), Ordering::Relaxed);
+            }
         }
 
         if !errors.is_empty() {
@@ -650,17 +704,36 @@ impl ChapterStorage {
         Ok(path)
     }
 
+    /// Moves the download folder to `path`, creating it when needed. Every
+    /// clone, including those held by running download jobs, follows.
     pub fn set_downloads_folder_path(&mut self, path: PathBuf) -> Result<()> {
         fs::create_dir_all(&path)
             .with_context(|| "while trying to ensure chapter storage exists")?;
 
-        if self.downloads_folder_path != path {
-            self.downloads_folder_path = path;
-            let size = self.calculate_storage_size().bytes() as u64;
-            self.cached_storage_size = Arc::new(AtomicU64::new(size));
+        let changed = {
+            let mut folder = self
+                .downloads_folder_path
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *folder != path {
+                *folder = path;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.refresh_storage_size();
         }
 
         Ok(())
+    }
+
+    /// Sets how much room downloaded chapters may take. Every clone,
+    /// including those held by running download jobs, follows.
+    pub fn set_storage_size_limit(&self, limit: Size) {
+        self.storage_size_limit
+            .store(size_to_bytes(limit), Ordering::Relaxed);
     }
 
     // cache this function
@@ -707,19 +780,23 @@ impl ChapterStorage {
                 .unwrap_or(0),
         );
 
-        let cloned_path = chapter_to_evict.clone();
-        let _ = match tokio::fs::remove_file(&chapter_to_evict).await {
+        // A file that cannot be deleted frees nothing: report it rather than
+        // count its size as freed, which would let storage grow past the
+        // limit and the size counter drift.
+        match tokio::fs::remove_file(&chapter_to_evict).await {
             Ok(_) => {
                 let _ = tokio::fs::remove_dir_all(sdr_path(&chapter_to_evict)).await;
-                Ok(())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), // Already deleted
-            Err(e) => Err(anyhow!(
-                "Failed to delete file {}: {}",
-                cloned_path.display(),
-                e
-            )),
-        };
+            // Already deleted
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(anyhow!(
+                    "Failed to delete file {}: {}",
+                    chapter_to_evict.display(),
+                    e
+                ))
+            }
+        }
 
         Ok(evicted_size)
     }
@@ -741,7 +818,7 @@ impl ChapterStorage {
     }
 
     fn chapter_files_iterator(&self) -> impl Iterator<Item = DirEntry> {
-        WalkDir::new(&self.downloads_folder_path)
+        WalkDir::new(self.folder())
             .into_iter()
             .filter_map(|entry| {
                 let entry = entry.ok()?;
@@ -768,7 +845,7 @@ impl ChapterStorage {
             if is_novel { "epub" } else { "cbz" }
         ));
 
-        self.downloads_folder_path.join(output_filename)
+        self.folder().join(output_filename)
     }
 
     fn path_for_chapter(&self, chapter_id: &ChapterId, is_novel: bool, use_ram: bool) -> PathBuf {
@@ -786,7 +863,7 @@ impl ChapterStorage {
         if use_ram && self.ram_enabled {
             self.tmpfs_path().join(output_filename)
         } else {
-            self.downloads_folder_path.join(output_filename)
+            self.folder().join(output_filename)
         }
     }
 }

@@ -224,7 +224,7 @@ async fn system_stats(
     let (downloads_path, is_ram_enabled, tmpfs_path, tmpfs_mount_error) = {
         let cs = chapter_storage.lock().await;
         (
-            cs.downloads_path().clone(),
+            cs.downloads_path(),
             cs.is_ram_enabled(),
             cs.tmpfs_path(),
             cs.tmpfs_mount_error().map(|s| s.to_string()),

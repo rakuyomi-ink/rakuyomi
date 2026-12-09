@@ -114,6 +114,11 @@ fn clean_opt(s: Option<String>) -> Option<String> {
 }
 
 impl UpdateableSettings {
+    /// The download folder these settings ask for, if any.
+    pub fn storage_path(&self) -> Option<&PathBuf> {
+        self.storage_path.as_ref()
+    }
+
     pub fn apply_updates(self, settings: &mut Settings) {
         settings.chapter_sorting_mode = self.chapter_sorting_mode;
         settings.library_sorting_mode = self.library_sorting_mode;

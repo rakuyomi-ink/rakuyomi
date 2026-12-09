@@ -46,6 +46,17 @@ const BIND_LIMIT: usize = 32766;
 // FIXME add proper error handling
 impl Database {
     pub async fn new(filename: &Path) -> Result<Self> {
+        let pool = Self::open_pool(filename).await?;
+
+        Ok(Self {
+            pool: Arc::new(RwLock::new(pool)),
+            filename: filename.to_path_buf(),
+        })
+    }
+
+    /// Opens the database file at `filename` and brings its schema up to
+    /// date.
+    async fn open_pool(filename: &Path) -> Result<Pool<Sqlite>> {
         let options = SqliteConnectOptions::new()
             .filename(filename)
             .create_if_missing(true)
@@ -63,92 +74,66 @@ impl Database {
             .connect_with(options)
             .await?;
 
-        sqlx::migrate!().run(&pool).await?;
+        if let Err(e) = sqlx::migrate!().run(&pool).await {
+            pool.close().await;
+            return Err(e.into());
+        }
 
-        Ok(Self {
-            pool: Arc::new(RwLock::new(pool)),
-            filename: filename.to_path_buf(),
-        })
+        Ok(pool)
     }
 
+    /// Replaces the database with the one in `buf` (a synced copy). When
+    /// anything fails, the previous database file is put back and opened
+    /// again, so the server never keeps running on an empty placeholder.
     pub async fn hot_replace(&self, buf: &[u8]) -> Result<()> {
-        // Acquire write lock first to prevent any concurrent access
+        // Hold the write lock throughout: queries wait for the new database
+        // instead of reaching the placeholder below.
         let mut pool = self.pool.write().await;
 
         // Close and drain the current pool before file operations
         let old_pool = std::mem::replace(&mut *pool, Pool::connect("sqlite::memory:").await?);
-        drop(pool);
         old_pool.close().await;
 
-        // Replace database file via temporary backup swap
+        // A backup left by an earlier failed run must not be mistaken for
+        // this one's.
         let backup_path = self.filename.with_extension("db.backup");
-        if self.filename.exists() {
-            tokio::fs::rename(&self.filename, &backup_path).await?;
-        }
+        let _ = tokio::fs::remove_file(&backup_path).await;
 
-        // Write new database file
-        let write_result = tokio::fs::write(&self.filename, buf).await;
+        match self.write_and_open(buf, &backup_path).await {
+            Ok(new_pool) => {
+                *pool = new_pool;
+                drop(pool);
 
-        // If write fails, restore backup
-        if write_result.is_err() {
-            if backup_path.exists() {
-                let _ = tokio::fs::rename(&backup_path, &self.filename).await;
+                // Clean up backup file on success
+                let _ = tokio::fs::remove_file(&backup_path).await;
+
+                Ok(())
             }
-            write_result?;
-        }
-
-        // Create new pool with proper configuration
-        let options = SqliteConnectOptions::new()
-            .filename(&self.filename)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .pragma("busy_timeout", "5000")
-            .pragma("cache_size", "-2000")
-            .pragma("temp_store", "MEMORY")
-            .foreign_keys(true);
-
-        let new_pool = PoolOptions::new()
-            .max_connections(4)
-            .min_connections(1)
-            .acquire_timeout(std::time::Duration::from_secs(5))
-            .connect_with(options)
-            .await;
-
-        // If connection fails, restore backup
-        let new_pool = match new_pool {
-            Ok(p) => p,
             Err(e) => {
                 if backup_path.exists() {
                     let _ = tokio::fs::rename(&backup_path, &self.filename).await;
                 }
-                return Err(e.into());
+                match Self::open_pool(&self.filename).await {
+                    Ok(previous_pool) => *pool = previous_pool,
+                    Err(reopen_error) => log::error!(
+                        "Couldn't reopen the database after a failed replace: {reopen_error:?}"
+                    ),
+                }
+
+                Err(e)
             }
-        };
-
-        // Run migrations on the new pool
-        let migration_result = sqlx::migrate!().run(&new_pool).await;
-
-        // If migrations fail, restore backup
-        if let Err(e) = migration_result {
-            new_pool.close().await;
-            if backup_path.exists() {
-                let _ = tokio::fs::rename(&backup_path, &self.filename).await;
-            }
-            return Err(e.into());
         }
+    }
 
-        // Swap new pool into shared reference
-        let mut pool = self.pool.write().await;
-        *pool = new_pool;
-        drop(pool);
-
-        // Clean up backup file on success
-        if backup_path.exists() {
-            let _ = tokio::fs::remove_file(&backup_path).await;
+    /// Moves the current database file to `backup_path`, writes `buf` in its
+    /// place and opens it.
+    async fn write_and_open(&self, buf: &[u8], backup_path: &Path) -> Result<Pool<Sqlite>> {
+        if self.filename.exists() {
+            tokio::fs::rename(&self.filename, backup_path).await?;
         }
+        tokio::fs::write(&self.filename, buf).await?;
 
-        Ok(())
+        Self::open_pool(&self.filename).await
     }
 
     pub async fn get_manga_library(&self) -> Result<Vec<MangaId>> {
@@ -645,6 +630,12 @@ impl Database {
             while let Some(row) = stream.try_next().await? {
                 let id = ChapterId::from_strings(row.source_id, row.manga_id, row.chapter_id);
 
+                // The file the reader opens for this chapter, which may still
+                // use the legacy file name: it is not an orphan.
+                if let Some(stored) = chapter_storage.get_stored_chapter(&id, false) {
+                    remaining.remove(&stored);
+                }
+
                 for is_novel in [false, true] {
                     let path = chapter_storage.get_path_to_store_chapter(&id, is_novel, false);
                     if tokio::fs::try_exists(&path).await.unwrap_or(false) {
@@ -969,7 +960,9 @@ impl Database {
                 chapter_number = excluded.chapter_number,
                 volume_number = excluded.volume_number,
                 last_updated = excluded.last_updated,
-                lang = excluded.lang",
+                thumbnail = excluded.thumbnail,
+                lang = excluded.lang,
+                locked = excluded.locked",
             );
 
             builder.build().execute(&*self.pool.read().await).await?;

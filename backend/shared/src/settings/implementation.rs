@@ -29,10 +29,21 @@ impl Settings {
         Ok(settings)
     }
 
+    /// Writes the settings to `path` atomically: a temporary file next to it
+    /// is written and synced, then renamed over it. A save cut short (power
+    /// loss, a full disk) leaves the previous file whole, instead of an
+    /// empty or partial one the server could not start from.
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
-        let file = File::create(path)?;
+        let folder = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json_lenient::to_writer_pretty(&mut file, self)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
 
-        Ok(serde_json_lenient::to_writer_pretty(file, self)?)
+        Ok(())
     }
 
     /// Drops the Deno Deploy URL in favour of the current default. Only the

@@ -206,8 +206,10 @@ fn read_string(
 
         let memory = get_memory(&mut caller)?;
         if size <= string.len() {
-            let string_slice = &string.as_str()[..size];
-            write_bytes(&memory, &mut caller, string_slice.as_bytes(), buffer)?;
+            // Bytes, not a str slice: `size` may fall inside a multi-byte
+            // character, where slicing a str panics.
+            let string_slice = &string.as_bytes()[..size];
+            write_bytes(&memory, &mut caller, string_slice, buffer)?;
         };
 
         Some(())
