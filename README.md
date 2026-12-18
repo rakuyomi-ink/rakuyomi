@@ -47,8 +47,8 @@ Kobo, PocketBook, reMarkable and Linux: see [Not a Kindle?](https://rakuyomi-ink
 ## What's new
 
 - **A home screen**, with your library in tabs.
-- **Chapters flow like a manga app**, with NEXT under your thumb.
-- **Buttons follow the reading direction**, set per manga.
+- **Between chapters:** a bar at the end of a chapter opens the next one.
+- **Reading direction per manga.** NEXT sits on the side you tap to turn pages.
 - **Ratings, notes** and **your own sleep screen**.
 - **Fixes** for crashes, chapter order and slow searches.
 
