@@ -2,7 +2,7 @@
 
 **Read manga on your Kindle. A redesigned rakuyomi for e-ink.**
 
-rakuyomi is a manga reader plugin for [KOReader](https://github.com/koreader/koreader). This version gives it a new look and a home screen. Everything else works like the original.
+rakuyomi is an add-on for [KOReader](https://github.com/koreader/koreader), a free reading app for e-readers. Find manga, download chapters, read them on your Kindle.
 
 <table>
   <tr>
@@ -12,34 +12,57 @@ rakuyomi is a manga reader plugin for [KOReader](https://github.com/koreader/kor
   </tr>
 </table>
 
-### Credits
+## Try it first
+
+[![The reader demo](docs/src/images/redesign/reader-demo.png)](https://rakuyomi-ink.github.io/rakuyomi/reader-demo.html)
+
+**[Open the demo](https://rakuyomi-ink.github.io/rakuyomi/reader-demo.html)**: tap the page to turn it, no Kindle needed.
+
+## Install
+
+You need a jailbroken Kindle, a computer, a USB cable and Wi-Fi. **New to this? Follow the [install guide](https://rakuyomi-ink.github.io/rakuyomi/)** (about an hour).
+
+1. **Jailbreak and install KOReader** with [kindlemodding.org](https://kindlemodding.org/jailbreak-wizard.html).
+2. **Download** your zip from [Releases](https://github.com/rakuyomi-ink/rakuyomi/releases) (under **Assets**, not "Source code"):
+   - Firmware 5.16.3 or newer: `rakuyomi-kindlehf.zip`
+   - Older: `rakuyomi-kindle.zip`, or `rakuyomi-kindlea9.zip` for [older models](https://rakuyomi-ink.github.io/rakuyomi/#plugin)
+3. **Unzip it** and copy the `rakuyomi.koplugin` folder into `koreader/plugins/` on the Kindle.
+4. **Restart KOReader**, then open rakuyomi from KOReader's 🔍 menu.
+5. **Add a manga site:** in rakuyomi, ☰ → **Manage sources → + ADD**. Search needs one.
+
+Kobo, PocketBook, reMarkable and Linux: see [Not a Kindle?](https://rakuyomi-ink.github.io/rakuyomi/#other-devices) Android isn't supported.
+
+## How to read
+
+<img src="docs/src/images/redesign/tap-zones.svg" width="560" alt="Where to tap: the wide part of the page is next, the narrow strip goes back, the top and bottom open the two menus. Manga and comics are mirrored." />
+
+| | |
+| --- | --- |
+| **Turn the page** | Tap the wide part. Manga: the left side. |
+| **Next chapter** | Keep turning past the last page. |
+| **Menu** | Tap the bottom: **HOME**, direction, chapters. |
+| **Pages go the wrong way** | Menu → tap **RTL** / **LTR**. |
+| **Back to the chapter list** | Tap the top → ☰ → **Back to chapter list**. |
+
+## What's new
+
+- **A home screen**, with your library in tabs.
+- **Chapters flow like a manga app**, with NEXT under your thumb.
+- **Buttons follow the reading direction**, set per manga.
+- **Ratings, notes** and **your own sleep screen**.
+- **Fixes** for crashes, chapter order and slow searches.
+
+## Credits
 
 rakuyomi was made by [hanatsumi](https://github.com/hanatsumi), then kept going by Tachibana Shin, and is now maintained by [BaconDroid](https://github.com/BaconDroid). This version is built on BaconDroid's. The sources, downloads, reader and server are all their work.
 
-With contributions from [enisbu](https://github.com/enisbu), [kravenos](https://github.com/kravenos), [AnthonyGress](https://github.com/AnthonyGress), [davidgith1](https://github.com/davidgith1), [leakspin](https://github.com/leakspin), [grvctr](https://github.com/grvctr), [Saizan](https://github.com/Saizan), [CalebPeterson404](https://github.com/CalebPeterson404), [cameronnold](https://github.com/cameronnold), [DVHcoding](https://github.com/DVHcoding), [cernoh](https://github.com/cernoh), [DermonCode](https://github.com/DermonCode), [FraI3mega](https://github.com/FraI3mega), [Funkey08](https://github.com/Funkey08), [Jofroop](https://github.com/Jofroop), [NOMADE55](https://github.com/NOMADE55), [mgrimace](https://github.com/mgrimace), [HernandezM-dev](https://github.com/HernandezM-dev), [ohaiibuzzle](https://github.com/ohaiibuzzle), [je09](https://github.com/je09), [rachelmgaldino](https://github.com/rachelmgaldino), [ramonhpr](https://github.com/ramonhpr), [T0pii](https://github.com/T0pii), [tramch](https://github.com/tramch), [yvolchkov](https://github.com/yvolchkov), [chiinthedesert](https://github.com/chiinthedesert), [issun-to-ookami](https://github.com/issun-to-ookami), [naestech](https://github.com/naestech), [trulow](https://github.com/trulow), and everyone who translated it. Thanks also to [KOReader](https://github.com/koreader/koreader), the [Aidoku community sources](https://github.com/Aidoku-Community/sources) and [kindlemodding.org](https://kindlemodding.org/). The redesign is by [Shriyashzzz](https://github.com/Shriyashzzz).
+<details><summary>Contributors</summary>
 
-### What's new in this fork
+With contributions from [enisbu](https://github.com/enisbu), [kravenos](https://github.com/kravenos), [AnthonyGress](https://github.com/AnthonyGress), [davidgith1](https://github.com/davidgith1), [leakspin](https://github.com/leakspin), [grvctr](https://github.com/grvctr), [Saizan](https://github.com/Saizan), [CalebPeterson404](https://github.com/CalebPeterson404), [cameronnold](https://github.com/cameronnold), [DVHcoding](https://github.com/DVHcoding), [cernoh](https://github.com/cernoh), [DermonCode](https://github.com/DermonCode), [FraI3mega](https://github.com/FraI3mega), [Funkey08](https://github.com/Funkey08), [Jofroop](https://github.com/Jofroop), [NOMADE55](https://github.com/NOMADE55), [mgrimace](https://github.com/mgrimace), [HernandezM-dev](https://github.com/HernandezM-dev), [ohaiibuzzle](https://github.com/ohaiibuzzle), [je09](https://github.com/je09), [rachelmgaldino](https://github.com/rachelmgaldino), [ramonhpr](https://github.com/ramonhpr), [T0pii](https://github.com/T0pii), [tramch](https://github.com/tramch), [yvolchkov](https://github.com/yvolchkov), [chiinthedesert](https://github.com/chiinthedesert), [issun-to-ookami](https://github.com/issun-to-ookami), [naestech](https://github.com/naestech), [trulow](https://github.com/trulow), and everyone who translated it.
 
-- **A home screen** that opens first: continue reading, then Reading, Plan to read, Done and Categories tabs.
-- **The same look on every screen:** chapter lists, search, details, notifications, settings, menus and popups.
-- **Leave a chapter easily:** at the end of a chapter, a bar goes back to the chapter list or opens the next chapter.
-- **Ratings and notes** for each manga, and **your own sleep screen** (your pictures, or the cover of what you're reading).
-- **Fixes:** memory leaks that slowed long searches, a crash on chapters without numbers, cancelling downloads, and locked chapters.
+</details>
 
-### Install
-
-New to Kindle modding? **Read the [step-by-step install guide](docs/manga-redesign.html)** ([view it as a page](https://rakuyomi-ink.github.io/rakuyomi/)). In short:
-
-Already jailbroken with KOReader working? Skip to step 3.
-
-1. **Jailbreak your Kindle** with the community guide at [kindlemodding.org](https://kindlemodding.org/), starting with its [jailbreak wizard](https://kindlemodding.org/jailbreak-wizard.html).
-2. **Install KOReader** with [Getting KOReader](https://kindlemodding.org/jailbreaking/whats-next/getting-koreader/).
-3. **Install this plugin:** download the zip for your device from this fork's [Releases](https://github.com/rakuyomi-ink/rakuyomi/releases), unzip it, and copy the `rakuyomi.koplugin` folder into `koreader/plugins/` on the Kindle. Then restart KOReader.
-4. **Install a source before searching:** in rakuyomi, tap **☰ → Manage sources → + ADD** and install one. Search finds nothing until you do.
-
-Works on Kindle, Kobo, PocketBook, reMarkable and desktop Linux. **Android isn't supported** (see below).
-
-Updates for this redesign come only from this fork's Releases. Installing an update from the original rakuyomi replaces it.
+Thanks also to [KOReader](https://github.com/koreader/koreader), the [Aidoku community sources](https://github.com/Aidoku-Community/sources) and [kindlemodding.org](https://kindlemodding.org/). The redesign is by [Shriyashzzz](https://github.com/Shriyashzzz).
 
 ---
 
