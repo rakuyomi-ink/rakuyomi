@@ -1,3 +1,5 @@
+local compareChapterNumbers = require("chapters/compareChapterNumbers")
+
 --- Finds the index of the given chapter on the chapter listing.
 ---
 --- @param haystack Chapter[] The chapter listing.
@@ -18,7 +20,8 @@ local function findChapterIndex(haystack, needle)
   return nil
 end
 
---- Attempts to find the next chapter from the given chapter, comparing by chapter number.
+--- Attempts to find the next chapter from the given chapter, comparing by
+--- volume and chapter number (see compareChapterNumbers).
 --- If multiple candidates are found, we'll attempt to pick a chapter belonging to
 --- the same scanlation group.
 --- If no candidate is found, the publish date is used, then the position in the
@@ -40,10 +43,11 @@ local function findNextChapter(chapters, current_chapter, is_desc)
 
   for __, candidate in ipairs(chapters) do
     if candidate.chapter_num ~= nil and current_chapter.chapter_num ~= nil then
-      if candidate.chapter_num > current_chapter.chapter_num then
-        if by_number == nil or candidate.chapter_num < by_number.chapter_num then
+      if compareChapterNumbers(candidate, current_chapter) > 0 then
+        local closer = by_number and compareChapterNumbers(candidate, by_number)
+        if by_number == nil or closer < 0 then
           by_number = candidate
-        elseif candidate.chapter_num == by_number.chapter_num
+        elseif closer == 0
             and current_chapter.scanlator ~= nil
             and candidate.scanlator == current_chapter.scanlator then
           -- Same number: prefer the same scanlation group.

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" role="img" aria-labelledby="t d">
+  <title id="t">Where to tap while reading</title>
+  <desc id="d">Two e-reader screens. Manga, read right to left: tap the wide left part for the next page and the narrow strip on the right to go back. Comics, read left to right: the same, mirrored. On both, the top of the screen opens KOReader's menu and the bottom opens rakuyomi's reading menu.</desc>
+  <defs>
+    <pattern id="fwd" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="12" height="12" fill="#fff"/><rect width="3" height="12" fill="#d9d9d9"/>
+    </pattern>
+  </defs>
+  <rect width="760" height="440" fill="#fff"/>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#111">
+    <!-- Manga -->
+    <text x="190" y="36" text-anchor="middle" font-size="28" font-weight="800">MANGA</text>
+    <text x="190" y="62" text-anchor="middle" font-size="19">read right to left</text>
+    <rect x="30" y="78" width="320" height="350" rx="18" fill="#2a2a2a"/>
+    <rect x="46" y="94" width="288" height="318" fill="#f6f5f0"/>
+    <rect x="46" y="94" width="288" height="40" fill="#555"/>
+    <rect x="46" y="134" width="216" height="238" fill="url(#fwd)"/>
+    <rect x="262" y="134" width="72" height="238" fill="#bdbdbd"/>
+    <rect x="46" y="372" width="288" height="40" fill="#111"/>
+    <line x1="262" y1="134" x2="262" y2="372" stroke="#111" stroke-width="3" stroke-dasharray="8 6"/>
+    <text x="190" y="121" text-anchor="middle" font-size="17" font-weight="800" fill="#fff">KOREADER MENU</text>
+    <rect x="66" y="222" width="176" height="62" fill="#fff" stroke="#111" stroke-width="3"/>
+    <text x="154" y="249" text-anchor="middle" font-size="22" font-weight="800">‹ NEXT</text>
+    <text x="154" y="273" text-anchor="middle" font-size="17">tap here</text>
+    <text x="298" y="260" text-anchor="middle" font-size="18" font-weight="800">BACK</text>
+    <text x="190" y="399" text-anchor="middle" font-size="17" font-weight="800" fill="#fff">READING MENU</text>
+    <!-- Comics -->
+    <text x="570" y="36" text-anchor="middle" font-size="28" font-weight="800">COMICS</text>
+    <text x="570" y="62" text-anchor="middle" font-size="19">read left to right</text>
+    <rect x="410" y="78" width="320" height="350" rx="18" fill="#2a2a2a"/>
+    <rect x="426" y="94" width="288" height="318" fill="#f6f5f0"/>
+    <rect x="426" y="94" width="288" height="40" fill="#555"/>
+    <rect x="498" y="134" width="216" height="238" fill="url(#fwd)"/>
+    <rect x="426" y="134" width="72" height="238" fill="#bdbdbd"/>
+    <rect x="426" y="372" width="288" height="40" fill="#111"/>
+    <line x1="498" y1="134" x2="498" y2="372" stroke="#111" stroke-width="3" stroke-dasharray="8 6"/>
+    <text x="570" y="121" text-anchor="middle" font-size="17" font-weight="800" fill="#fff">KOREADER MENU</text>
+    <rect x="518" y="222" width="176" height="62" fill="#fff" stroke="#111" stroke-width="3"/>
+    <text x="606" y="249" text-anchor="middle" font-size="22" font-weight="800">NEXT ›</text>
+    <text x="606" y="273" text-anchor="middle" font-size="17">tap here</text>
+    <text x="462" y="260" text-anchor="middle" font-size="18" font-weight="800">BACK</text>
+    <text x="570" y="399" text-anchor="middle" font-size="17" font-weight="800" fill="#fff">READING MENU</text>
+  </g>
+</svg>

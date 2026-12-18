@@ -11,7 +11,9 @@ local _ = require("gettext+")
 local Backend = require("Backend")
 local shallow_clone = require("utils/shallowClone")
 local PageOverlap = require("utils/pageOverlap")
+local ScrollEnds = require("chapters/scrollEnds")
 local CbzDocument = require("extensions/CbzDocument")
+local InfoMessage = require("widgets/MangaNotice")
 local realpath = require("ffi/util").realpath
 
 local Testing = require('testing')
@@ -24,8 +26,13 @@ local Testing = require('testing')
 --- @field on_rtl_changed fun(viewer: MangaViewer): nil
 --- @field on_open_chapter fun(chapter: Chapter): nil
 --- @field on_end_of_book_callback? fun(no_as_read: boolean): nil
---- @field on_beginning_of_book_callback? fun(): nil
+--- @field on_beginning_of_book_callback? fun(open_at_end: boolean?): boolean|nil
 --- @field on_close_book_callback? fun(Chapter): nil
+--- @field on_home_callback? fun(): nil
+--- @field next_chapter? Chapter
+--- @field previous_chapter? Chapter
+--- @field open_at_end? boolean
+--- @field transition_bar? table the ChapterTransitionBar of the reader shown
 --- @field path? string Path of the chapter file being displayed.
 --- This is a singleton that contains a simpler interface with ReaderUI.
 local MangaReader = {
@@ -41,7 +48,7 @@ local MangaReader = {
 --- @field path string Path to the file to be displayed.
 --- @field on_return_callback fun(): nil Function to be called when the user selects "Go back to Rakuyomi".
 --- @field on_end_of_book_callback fun(no_as_read: boolean): nil Function to be called when the user reaches the end of the file.
---- @field on_beginning_of_book_callback? fun(): nil Function to be called when the user navigates before the first page.
+--- @field on_beginning_of_book_callback? fun(open_at_end: boolean?): boolean|nil Opens the previous chapter (on its last page when `open_at_end`); returns false when there is none.
 --- @field on_rtl_changed fun(viewer: MangaViewer): nil Function to be called when the RTL setting is toggled.
 --- @field on_open_chapter fun(chapter: Chapter): nil Function to be called when the user opens a chapter.
 --- @field chapter Chapter The chapter being read.
@@ -49,6 +56,10 @@ local MangaReader = {
 --- @field viewer MangaViewer The preferred viewer mode from the source ("DefaultViewer", "Rtl", "Ltr", "Vertical", "Scroll").
 --- @field state_viewer boolean The viewer set by user?
 --- @field on_close_book_callback? fun(Chapter): nil Function to be called when the user closes the manga reader.
+--- @field on_home_callback? fun(): nil Function to be called, once the reader is closed, when the user taps HOME.
+--- @field next_chapter? Chapter The chapter after this one, shown on the end-of-chapter bar.
+--- @field previous_chapter? Chapter The chapter before this one, shown on the start-of-chapter bar.
+--- @field open_at_end? boolean Open on the last page (going back from the next chapter).
 
 --- Displays the file located in `path` in the KOReader's reader.
 --- If a file is already being displayed, it will be replaced.
@@ -73,6 +84,10 @@ function MangaReader:show(options)
   end
   self.state_viewer = options.state_viewer
   self.on_close_book_callback = options.on_close_book_callback
+  self.on_home_callback = options.on_home_callback
+  self.next_chapter = options.next_chapter
+  self.previous_chapter = options.previous_chapter
+  self.open_at_end = options.open_at_end
   local c_showing = self.is_showing
 
   -- move set self.is_showing function Rakuyomi:init call initializeFromReaderUI maybe random call sort
@@ -171,10 +186,17 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
     self:onReaderUiCloseWidget()
   end
 
-  -- "‹ Chapters" and "Next chapter ›" on the last page of the chapter.
-  local end_bar = require("ChapterEndBar").attach(ui, {
+  -- The bars at both ends of the chapter: "Chapters" and "Next chapter" on
+  -- the last page, "Previous chapter" and "Chapters" on the first.
+  -- Taken now, for this reader: the next chapter's names are set before
+  -- this reader closes, and it may still repaint until then.
+  local chapters_around = { current = self.chapter, next = self.next_chapter, previous = self.previous_chapter }
+  local transition_bar = require("ChapterTransitionBar").attach(ui, {
+    info = function()
+      return chapters_around
+    end,
     on_chapters = function()
-      self:onReturn()
+      self:showChapterList()
     end,
     on_next = function()
       if self.is_showing and self.on_end_of_book_callback then
@@ -182,29 +204,46 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
         self.on_end_of_book_callback(false)
       end
     end,
+    on_previous = function()
+      -- Same as paging back from the first page: the previous chapter, on
+      -- its last page.
+      self:openPreviousChapter(true)
+    end,
+    on_home = function()
+      self:onHome()
+    end,
   })
+  self.transition_bar = transition_bar
   -- Paging past the last page brings the bar up first, then ends the chapter.
   eventListener.onEndOfBook = function()
-    if end_bar.showOnce() then
+    if transition_bar.showEndOnce() then
       return true
     end
     -- FIXME this makes `self:onEndOfBook()` get called twice if it does not
     -- return true in the first invocation...
     return self:onEndOfBook()
   end
+  -- Back goes up one level, to the chapter list, as everywhere else in
+  -- rakuyomi. KOReader's own Back still steps back through links followed
+  -- inside the chapter first, and otherwise would offer to exit KOReader.
+  eventListener.onBack = function()
+    if not self.is_showing or not self.on_return_callback then
+      return
+    end
+    local link = ui.link
+    if link and ((link.isPageLinkSelected and link:isPageLinkSelected())
+        or (link.location_stack and #link.location_stack > 0)) then
+      return
+    end
+    self:onReturn()
+    return true
+  end
   -- The bar is laid out for the screen size: lay it out again on rotation.
   eventListener.onSetDimensions = function()
-    end_bar.layout()
+    transition_bar.layout()
   end
   eventListener.onSetRakuViewMode = function()
-    self.viewer = ui.document.configurable.rakuyomi_view_mode
-
-    self:applyViewMode(ui)
-    self.on_rtl_changed(self.viewer)
-
-    Trapper:wrap(function()
-      Backend.setViewer(self.chapter.source_id, self.chapter.manga_id, self.viewer)
-    end)
+    self:setViewer(ui, ui.document.configurable.rakuyomi_view_mode)
   end
 
   table.insert(ui, 2, eventListener)
@@ -226,20 +265,22 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
         )
       end
       if diff < 0 then
-        local at_beginning = false
+        local at_beginning
         if paging_self.view and paging_self.view.page_scroll then
-          -- Scroll mode: only trigger if the first visible page is page 1
-          -- and it is scrolled to its very top (visible_area.y == 0)
-          local page_states = paging_self.view.page_states
-          if page_states and page_states[1] then
-            local first = page_states[1]
-            at_beginning = (first.page == 1 and first.visible_area and first.visible_area.y == 0)
-          end
+          -- Scroll mode: only once the top of page 1 is on screen.
+          at_beginning = self:scrolledToStart(paging_self.view)
         else
-          -- Page mode: trigger when on page 1
-          at_beginning = (paging_self.current_page == 1)
+          -- Page mode: trigger on page 1, once a zoomed page has been
+          -- panned back to its start (KOReader pans inside it first).
+          at_beginning = paging_self.current_page == 1 and self:atStartOfPage(ui)
         end
         if at_beginning then
+          -- The first time, bring the start-of-chapter bar up; the next
+          -- time, open the previous chapter on its last page.
+          local bar = self.transition_bar
+          if bar and bar.showStartOnce() then
+            return true
+          end
           if self:onBeginningOfBook() then
             return true
           end
@@ -247,7 +288,43 @@ function MangaReader:hookWithPriorityOntoReaderUiEvents(ui)
       end
       return orig_onGotoViewRel(paging_self, diff, ...)
     end
+
+    -- Dragging in the continuous modes (webtoons) moves the view with
+    -- onScrollPanRel, which never reaches the ends of the chapter. When a
+    -- drag goes nowhere because it is already at an end, bring that end's
+    -- bar up. It only shows the bar: a drag is many small moves, and opening
+    -- a chapter from one would be too easy to do by accident.
+    local orig_onScrollPanRel = ui.paging.onScrollPanRel
+    if orig_onScrollPanRel then
+      ui.paging.onScrollPanRel = function(paging_self, diff, ...)
+        local view = paging_self.view
+        -- KOReader builds the page list again even when a drag cannot move,
+        -- so compare where the view is rather than the list itself.
+        local was_at_end = view and self:scrolledToEnd(ui, view)
+        local was_at_start = view and self:scrolledToStart(view)
+        local ret = orig_onScrollPanRel(paging_self, diff, ...)
+        local bar = self.transition_bar
+        if bar and view and diff and diff ~= 0 then
+          if diff > 0 and was_at_end and self:scrolledToEnd(ui, view) then
+            bar.showEndOnce()
+          elseif diff < 0 and was_at_start and self:scrolledToStart(view) then
+            bar.showStartOnce()
+          end
+        end
+        return ret
+      end
+    end
     ui.paging._rakuyomi_patched = true
+  end
+
+  -- Going back from the next chapter: start on this one's last page.
+  if self.open_at_end and ui.paging then
+    self.open_at_end = false
+    UIManager:nextTick(function()
+      if ui.document and ui.paging then
+        ui.paging:onGotoPage(ui.document:getPageCount())
+      end
+    end)
   end
   self:addRakuOptionsToReader(ui)
 end
@@ -257,7 +334,7 @@ end
 --- @private
 function MangaReader:addToMainMenu(menu_items)
   menu_items.go_back_to_rakuyomi = {
-    text = _("Go back to Rakuyomi..."),
+    text = _("Back to chapter list"),
     sorting_hint = "main",
     callback = function()
       self:onReturn()
@@ -265,11 +342,115 @@ function MangaReader:addToMainMenu(menu_items)
   }
 end
 
+--- Switches the reading direction (view mode) now and keeps it for this manga.
+--- @param ui unknown the ReaderUI
+--- @param viewer MangaViewer
+function MangaReader:setViewer(ui, viewer)
+  self.viewer = viewer
+  self:applyViewMode(ui)
+  if self.on_rtl_changed then
+    self.on_rtl_changed(self.viewer)
+  end
+  local chapter = self.chapter
+  if chapter then
+    Trapper:wrap(function()
+      Backend.setViewer(chapter.source_id, chapter.manga_id, viewer)
+    end)
+  end
+end
+
+--- Asks for the reading direction and switches to it.
+--- @param ui unknown the ReaderUI
+function MangaReader:chooseViewer(ui)
+  require("ReadingDirectionDialog").show(self.viewer, function(viewer)
+    self:setViewer(ui, viewer)
+  end)
+end
+
+--- In continuous mode: whether the top of the first page is on screen.
+--- @private
+function MangaReader:scrolledToStart(view)
+  return ScrollEnds.atStart(view.page_states)
+end
+
+--- In continuous mode: whether the bottom of the last page is on screen.
+--- @private
+function MangaReader:scrolledToEnd(ui, view)
+  return ScrollEnds.atEnd(view.page_states, ui.document and ui.document:getPageCount())
+end
+
+--- Whether a page-mode view shows the start of its page: KOReader turns to
+--- the previous page only from there, panning inside a zoomed page before.
+--- @private
+function MangaReader:atStartOfPage(ui)
+  local view = ui.view
+  local visible, page = view and view.visible_area, view and view.page_area
+  if not (visible and page) then
+    return true
+  end
+  local configurable = ui.document and ui.document.configurable
+  local right_to_left = configurable and configurable.writing_direction and configurable.writing_direction > 0
+  local bottom_to_top = ui.zooming and ui.zooming.zoom_bottom_to_top
+  local slack = 1
+  local x_ok, y_ok
+  if right_to_left then
+    x_ok = visible.x + visible.w >= page.x + page.w - slack
+  else
+    x_ok = visible.x <= page.x + slack
+  end
+  if bottom_to_top then
+    y_ok = visible.y + visible.h >= page.y + page.h - slack
+  else
+    y_ok = visible.y <= page.y + slack
+  end
+  return x_ok and y_ok
+end
+
+--- Opens the previous chapter, or says there is none.
+--- @param open_at_end boolean open it on its last page
+--- @private
+function MangaReader:openPreviousChapter(open_at_end)
+  if not (self.is_showing and self.on_beginning_of_book_callback) then
+    return
+  end
+  if not self.on_beginning_of_book_callback(open_at_end) then
+    UIManager:show(InfoMessage:new { text = _("This is the first chapter") })
+  end
+end
+
 --- @private
 function MangaReader:onReturn()
   self:closeReaderUi(function()
     self.on_return_callback()
   end)
+end
+
+--- Leaves the reader for rakuyomi's home, on the page of the manga being read.
+--- @private
+function MangaReader:onHome()
+  local chapter = self.chapter
+  local on_home = self.on_home_callback
+  self:closeReaderUi(function()
+    if on_home then
+      on_home()
+      return
+    end
+    require("MangaHome").open(chapter and {
+      focus_manga_id = chapter.manga_id,
+      focus_manga_source_id = chapter.source_id,
+    } or nil)
+  end)
+end
+
+--- Opens the chapter list over the reader; picking a chapter opens it.
+--- @private
+function MangaReader:showChapterList()
+  -- Not shown here: the list shows itself when created.
+  require("ChapterListPopup"):create {
+    chapter = self.chapter,
+    chapters = self.chapters,
+    on_chapter_selected = self.on_open_chapter,
+  }
 end
 
 function MangaReader:closeReaderUi(done_callback)
@@ -315,6 +496,11 @@ function MangaReader:clean()
   self.on_end_of_book_callback = nil
   self.on_beginning_of_book_callback = nil
   self.on_close_book_callback = nil
+  self.on_home_callback = nil
+  self.next_chapter = nil
+  self.previous_chapter = nil
+  self.open_at_end = nil
+  self.transition_bar = nil
 end
 
 --- Keeps the chapters opened by Rakuyomi out of KOReader's reading history when the
@@ -379,7 +565,8 @@ function MangaReader:onBeginningOfBook()
   if self.is_showing and self.on_beginning_of_book_callback ~= nil then
     logger.info("Got beginning of book")
 
-    return self.on_beginning_of_book_callback()
+    -- Paging back from the first page: the previous chapter, on its last page.
+    return self.on_beginning_of_book_callback(true)
   end
 end
 
@@ -629,6 +816,27 @@ function MangaReader:applyViewMode(ui)
       ui:handleEvent(Event:new("DefineZoom", "content"))
     end
   end
+
+  self:reorderChapterButtons(ui)
+end
+
+--- When the settings menu is open with the previous/next chapter buttons and
+--- the reading direction has just changed, reopens it so the buttons swap sides.
+--- @private
+function MangaReader:reorderChapterButtons(ui)
+  local config = ui.config
+  if not (config and config.config_dialog) or config._rakuyomi_buttons_rtl == nil then
+    return
+  end
+  if config._rakuyomi_buttons_rtl == ui.view.inverse_reading_order then
+    return
+  end
+  UIManager:nextTick(function()
+    if config.config_dialog then
+      config:onCloseConfigMenu()
+      config:onShowConfigMenu()
+    end
+  end)
 end
 
 --patch frontend/apps/reader/modules/readerconfig.lua
@@ -646,23 +854,42 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
 
     local show_btn_prev = show_toolbar_extend == 'off' and G_reader_settings:nilOrTrue('rakuyomi_hide_btn_prev')
     local show_btn_next = show_toolbar_extend == 'off' and G_reader_settings:nilOrTrue('rakuyomi_show_btn_next')
+    -- PREV goes first and NEXT last; when pages turn right to left (manga)
+    -- they swap, so NEXT sits on the side the forward page-turn taps are.
+    -- (The menu's tabs are mirrored by KOReader itself in right-to-left UI
+    -- languages, as its tap zones are, so only the reading order matters.)
+    local rtl = self.ui.view.inverse_reading_order
+    local first_btn, last_btn
     if show_btn_prev then
-      table.insert(options, 1, {
-        icon = "chevron.first",
-        name = "btn_prev",
-        options = {},
-      })
+      if rtl then last_btn = "btn_prev" else first_btn = "btn_prev" end
     end
     if show_btn_next then
-      table.insert(options, {
-        icon = "chevron.last",
-        name = "btn_next",
-        options = {},
-      })
+      if rtl then first_btn = "btn_next" else last_btn = "btn_next" end
     end
-    if show_btn_prev and self.last_panel_index == 1 then
+    -- A button first moves every settings panel one place along: keep the
+    -- menu opening on the panel it was on when that changes.
+    local has_first = first_btn ~= nil
+    if self._rakuyomi_has_first ~= nil and self._rakuyomi_has_first ~= has_first and self.last_panel_index then
+      self.last_panel_index = self.last_panel_index + (has_first and 1 or -1)
+    end
+    self._rakuyomi_has_first = has_first
+    -- Remembered so the menu can be rebuilt if the direction changes while
+    -- it is open (see reorderChapterButtons).
+    self._rakuyomi_buttons_rtl = nil
+    if first_btn or last_btn then
+      self._rakuyomi_buttons_rtl = rtl and true or false
+    end
+    -- Arrows (not the "first/last page" icons): each points to its own side.
+    if first_btn then
+      table.insert(options, 1, { icon = "chevron.left", name = first_btn, options = {} })
+    end
+    if last_btn then
+      table.insert(options, { icon = "chevron.right", name = last_btn, options = {} })
+    end
+    -- Open on a settings panel, never on one of these buttons.
+    if first_btn and self.last_panel_index == 1 then
       self.last_panel_index = 2
-    elseif show_btn_next and self.last_panel_index == #options then
+    elseif last_btn and self.last_panel_index == #options then
       self.last_panel_index = #options - 1
     end
     --- @/patch code
@@ -688,10 +915,11 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
       function self.config_dialog:onShowConfigPanel(index) -- luacheck: ignore self
         local name = self.config_options[index].name
         if name == "btn_next" then
-          manga_reader.on_end_of_book_callback(true)
+          local bar = manga_reader.transition_bar
+          manga_reader.on_end_of_book_callback(not (bar ~= nil and bar.lastPageShown()))
           return
         elseif name == "btn_prev" then
-          manga_reader.on_beginning_of_book_callback()
+          manga_reader:openPreviousChapter(false)
           return
         end
 
@@ -731,7 +959,6 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
     --- @patch
     if show_toolbar_extend ~= 'off' then
       local MangaReaderExtend = require("MangaReaderExtend")
-      local ChapterListPopup = require("ChapterListPopup")
       local update = self.config_dialog.update
       function self.config_dialog:update(...) -- luacheck: ignore self
         update(self, ...)
@@ -743,27 +970,36 @@ function MangaReader:patchPressAsDefaultAndAddBtnNext(ui)
           self.menu_extend = MangaReaderExtend:create {
             chapter = manga_reader.chapter,
             position = show_toolbar_extend == 'top' and 'top' or 'bottom',
-            on_chapters_callback = function()
-              -- Close this settings menu, then leave the chapter as
-              -- "Go back to Rakuyomi" does.
+            on_home_callback = function()
+              -- Close this settings menu, then leave for rakuyomi's home.
               self.ui:handleEvent(Event:new("CloseConfigMenu"))
-              manga_reader:onReturn()
+              manga_reader:onHome()
             end,
-            on_prev_callback = manga_reader.on_beginning_of_book_callback,
+            -- The reading direction, shown and changed right in the bar.
+            viewer_label = function()
+              return require("ReadingDirectionDialog").shortLabel(manga_reader.viewer)
+            end,
+            on_direction_callback = function()
+              -- Close this menu first: it is laid out for the old direction.
+              self.ui:handleEvent(Event:new("CloseConfigMenu"))
+              manga_reader:chooseViewer(self.ui)
+            end,
+            on_prev_callback = function()
+              manga_reader:openPreviousChapter(false)
+            end,
             on_next_callback = function()
-              manga_reader.on_end_of_book_callback(true)
+              -- Read to the end? Then NEXT finishes this chapter, as paging
+              -- past the last page does, and marks it read.
+              local bar = manga_reader.transition_bar
+              local finished = bar ~= nil and bar.lastPageShown()
+              manga_reader.on_end_of_book_callback(not finished)
             end,
             -- Pages turn right to left: NEXT and PREV swap sides.
             is_rtl = function()
               return self.ui.view.inverse_reading_order
             end,
             on_chapter_name_callback = function()
-              -- not need call UIManager:open because in `init` called
-              ChapterListPopup:create {
-                chapter = manga_reader.chapter,
-                chapters = manga_reader.chapters,
-                on_chapter_selected = manga_reader.on_open_chapter,
-              }
+              manga_reader:showChapterList()
             end,
           }
         end

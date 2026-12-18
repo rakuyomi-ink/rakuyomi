@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'docs/manga-redesign.html'
+      - 'docs/reader-demo.html'
+      - 'docs/src/fonts/**'
       - 'docs/src/images/redesign/**'
       - '.github/workflows/deploy-pages.yml'
   # Allow manual triggering of the workflow
@@ -28,12 +30,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The site is the install guide, a single page, with its screenshots
-      # at the same relative paths it uses in the repo.
+      # The site is the install guide with its screenshots at the same
+      # relative paths it uses in the repo, and the reader demo it embeds.
       - name: Assemble the site
         run: |
           mkdir -p _site/src/images
           cp docs/manga-redesign.html _site/index.html
+          cp docs/reader-demo.html _site/reader-demo.html
+          cp -r docs/src/fonts _site/src/
           cp -r docs/src/images/redesign _site/src/images/
           touch _site/.nojekyll
 

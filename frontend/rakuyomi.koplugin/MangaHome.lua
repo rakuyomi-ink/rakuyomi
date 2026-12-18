@@ -86,6 +86,10 @@ local CONTINUE_COVER_H = px(190)
 --- The home on screen, so a new one can replace it instead of piling up.
 local shown_home = nil
 
+--- Where the home was (tab, page, category, keyword) when a manga was last
+--- opened from it, so HOME in the reader can come back there.
+local last_state = nil
+
 --- @param manga Manga
 local function mangaKey(manga)
   return (manga.source and manga.source.id or "") .. "\0" .. manga.id
@@ -500,9 +504,26 @@ function MangaHome:onGoBack()
   return true
 end
 
+--- Opens the home where it was when a manga was last opened from it (or on
+--- its first tab), showing the page that holds `focus`.
+--- @param focus { id: string, source_id: string }|nil
+function MangaHome.goHome(focus)
+  local state = {}
+  for key, value in pairs(last_state or {}) do
+    state[key] = value
+  end
+  state.focus = focus
+  -- A search is over once you leave it: the manga may not match it.
+  state.keyword = nil
+  -- Like MangaHome.open: the home, never the classic library.
+  visiting_classic = false
+  MangaHome.show(state)
+end
+
 --- Reopens the home where it is now, for screens that return to it.
 function MangaHome:reopenCallback()
   local state = { tab = self.tab, page = self.page, category = self.category, keyword = self.keyword }
+  last_state = state
   return function()
     MangaHome.show(state)
   end

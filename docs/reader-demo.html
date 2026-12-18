@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try the rakuyomi reader</title>
+<!--
+  A working model of rakuyomi's reader inside KOReader, for the install guide.
+  Sizes inside the e-reader screen are the plugin's own: pixels of a 300 ppi,
+  1072 px wide Kindle (see frontend/rakuyomi.koplugin/widgets/MangaStyle.lua),
+  scaled to the screen with --u. The KOReader icons are KOReader's own
+  (resources/icons/mdlight, by Austin Andrews: CC BY 3.0 / SIL OFL 1.1), and
+  the font is Noto Sans (SIL OFL 1.1), as KOReader uses. The manga pages are
+  drawn here: no real manga is shown.
+-->
+<style>
+  @font-face { font-family: "Noto Sans"; src: url("src/fonts/noto-sans-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+  :root { --ink: #111; --paper: #fff; --subtle: #555; --rule: 3px solid var(--ink); --shadow: 6px 6px 0 var(--ink); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.55 "Noto Sans", "Helvetica Neue", Arial, sans-serif; }
+  body.embedded { background: transparent; }
+  main { max-width: 1060px; margin: 0 auto; padding: 28px 20px 60px; }
+  body.embedded main { padding: 0 8px 8px 0; }
+  header.page-head { border-bottom: 6px solid var(--ink); padding-bottom: 16px; margin-bottom: 24px; }
+  header.page-head h1 { font-size: 44px; line-height: 1; margin: 0 0 10px; letter-spacing: 1px; }
+  header.page-head p { margin: 0; color: var(--subtle); }
+  body.embedded header.page-head { display: none; }
+  .layout { display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; }
+  .device-col { flex: 0 1 430px; min-width: 280px; margin: 0 auto; }
+  .side { flex: 999 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+
+  /* ---- The e-reader ------------------------------------------------------ */
+  .device { background: #2b2b2b; border-radius: 26px; padding: 18px 18px 42px; box-shadow: var(--shadow); }
+  .screen { position: relative; width: 100%; aspect-ratio: 1072 / 1448; background: #fff; overflow: hidden; user-select: none; -webkit-user-select: none; container-type: inline-size; outline-offset: 4px; }
+  .screen * { --u: calc(100cqw / 1072); }
+  .screen, .screen button { font-family: "Noto Sans", "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  .screen button { -webkit-tap-highlight-color: transparent; }
+  .ico { display: block; width: 100%; height: 100%; }
+  .abs { position: absolute; }
+
+  /* Reading view: the page, KOReader's status bar */
+  .page-area { position: absolute; left: 0; right: 0; top: 0; bottom: calc(40 * var(--u)); background: #fff; }
+  .page-svg { width: 100%; height: 100%; display: block; }
+  .ko-footer { position: absolute; left: 0; right: 0; bottom: 0; height: calc(40 * var(--u)); display: flex; align-items: center; gap: calc(12 * var(--u)); padding: 0 calc(16 * var(--u)); font-size: calc(26 * var(--u)); background: #fff; }
+  .ko-progress { flex: 1; height: calc(14 * var(--u)); border: calc(2 * var(--u)) solid var(--ink); border-radius: calc(7 * var(--u)); position: relative; overflow: hidden; }
+  .ko-progress i { position: absolute; left: 0; top: 0; bottom: 0; background: #666; }
+  .zone { position: absolute; border: 0; padding: 0; background: transparent; cursor: pointer; }
+  .zone:focus-visible, .screen button:focus-visible, .side button:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+  .zone.page { top: 12.5%; bottom: 12.5%; }
+  .zone.menu { bottom: 0; height: 12.5%; left: 0; width: 100%; }
+  .zone.komenu { top: 0; height: 12.5%; left: 0; width: 100%; }
+  .zone-hint { position: absolute; inset: 0; pointer-events: none; font-weight: 800; }
+  .zone-hint div { position: absolute; display: flex; align-items: center; justify-content: center; font-size: calc(34 * var(--u)); letter-spacing: 1px; }
+  .zone-hint .back-zone { top: 12.5%; bottom: 12.5%; width: 25%; background: rgba(17,17,17,.2); }
+  .zone-hint .fwd-zone { top: 12.5%; bottom: 12.5%; width: 75%; background: rgba(17,17,17,.06); }
+  .zone-hint .top-zone { left: 0; right: 0; top: 0; height: 12.5%; background: rgba(17,17,17,.32); }
+  .zone-hint .menu-zone { left: 0; right: 0; bottom: 0; height: 12.5%; background: rgba(17,17,17,.32); }
+  .zone-hint span { background: #fff; border: calc(5 * var(--u)) solid var(--ink); padding: calc(10 * var(--u)) calc(18 * var(--u)); box-shadow: calc(8 * var(--u)) calc(8 * var(--u)) 0 var(--ink); }
+
+  /* rakuyomi's look (widgets/MangaStyle.lua) */
+  .m-btn { display: flex; align-items: center; justify-content: center; border: calc(5 * var(--u)) solid var(--ink); background: #fff; color: var(--ink); font-weight: 700; padding: 0 calc(6 * var(--u)); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; }
+  .m-btn.dark { background: var(--ink); color: #fff; }
+  .m-btn.faded { border-color: #bbb; color: #bbb; cursor: default; }
+  .m-btn.thin { border-width: calc(2 * var(--u)); }
+  .m-btn .ico { width: calc(44 * var(--u)); height: calc(44 * var(--u)); }
+  .m-btn.dark .ico { filter: invert(1); }
+  .rule-thick { height: calc(8 * var(--u)); background: var(--ink); }
+  .rule { height: calc(3 * var(--u)); background: var(--ink); }
+  .full { position: absolute; inset: 0; background: #fff; display: flex; flex-direction: column; }
+  .status { display: flex; justify-content: space-between; align-items: center; padding: calc(12 * var(--u)) calc(40 * var(--u)) 0; height: calc(78 * var(--u)); font-size: calc(22 * var(--u)); font-weight: 700; border-bottom: calc(2 * var(--u)) solid var(--ink); }
+  .titlebar { display: flex; align-items: center; gap: calc(16 * var(--u)); padding: calc(22 * var(--u)) calc(40 * var(--u)) calc(20 * var(--u)); }
+  .titlebar .label { flex: 1; min-width: 0; font-weight: 700; font-size: calc(30 * var(--u)); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .titlebar .label.big { font-size: calc(60 * var(--u)); }
+  .sq { width: calc(88 * var(--u)); height: calc(88 * var(--u)); flex: 0 0 auto; padding: calc(16 * var(--u)); }
+  .tag { display: inline-block; background: var(--ink); color: #fff; font-weight: 700; font-size: calc(22 * var(--u)); padding: calc(6 * var(--u)) calc(14 * var(--u)); border-radius: calc(6 * var(--u)); white-space: nowrap; }
+  .tag.soft { background: #6b6b6b; }
+  .rows { flex: 1; overflow: hidden; padding: 0 calc(40 * var(--u)); }
+  .row { display: flex; align-items: center; gap: calc(20 * var(--u)); width: 100%; background: none; border: 0; border-bottom: calc(3 * var(--u)) solid var(--ink); padding: calc(18 * var(--u)) 0; text-align: left; cursor: pointer; }
+  .row .t { flex: 1; min-width: 0; }
+  .row b { display: block; font-size: calc(30 * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row small { display: block; font-size: calc(22 * var(--u)); color: #777; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pager { border-top: calc(8 * var(--u)) solid var(--ink); display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(16 * var(--u)) calc(40 * var(--u)) calc(26 * var(--u)); }
+  .pager .m-btn { width: calc(100 * var(--u)); height: calc(84 * var(--u)); font-size: calc(34 * var(--u)); }
+  .pager .lbl { flex: 1; text-align: center; font-weight: 700; font-size: calc(26 * var(--u)); }
+  .cover { flex: 0 0 auto; border: calc(4 * var(--u)) solid var(--ink); display: block; }
+
+  /* The chapter transition bar (ChapterTransitionBar.lua) */
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; }
+  .bar .in { padding: calc(14 * var(--u)) calc(40 * var(--u)) calc(22 * var(--u)); }
+  .bar .line { font-size: calc(18 * var(--u)); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar .line.muted { color: #6b6b6b; }
+  .bar .btns { display: flex; gap: calc(16 * var(--u)); margin-top: calc(14 * var(--u)); }
+  .bar .m-btn { flex: 1; height: calc(84 * var(--u)); font-size: calc(22 * var(--u)); }
+
+  /* KOReader's top menu (TouchMenu) */
+  .ko-top { position: absolute; left: 0; right: 0; top: 0; background: #fff; border-bottom: calc(3 * var(--u)) solid var(--ink); }
+  .ko-tabs { display: flex; height: calc(94 * var(--u)); }
+  .ko-tabs .group { flex: 1; display: flex; align-items: center; justify-content: space-around; border-bottom: calc(3 * var(--u)) solid var(--ink); border-right: calc(3 * var(--u)) solid var(--ink); padding: 0 calc(10 * var(--u)); }
+  .ko-tabs .group span { width: calc(57 * var(--u)); height: calc(57 * var(--u)); }
+  .ko-tabs .sel { width: calc(160 * var(--u)); display: flex; align-items: center; justify-content: center; }
+  .ko-tabs .sel span { width: calc(68 * var(--u)); height: calc(68 * var(--u)); }
+  .ko-items { padding: 0 calc(27 * var(--u)); }
+  .ko-item { display: block; width: 100%; text-align: left; background: none; border: 0; font-size: calc(39 * var(--u)); padding: calc(22 * var(--u)) calc(41 * var(--u)); line-height: 1.2; cursor: pointer; }
+  .ko-item.link { cursor: pointer; }
+  .ko-sep { height: calc(2 * var(--u)); background: #9a9a9a; }
+  .ko-foot { display: flex; justify-content: space-between; align-items: center; padding: calc(10 * var(--u)) calc(41 * var(--u)) calc(16 * var(--u)) calc(55 * var(--u)); font-size: calc(32 * var(--u)); }
+  .ko-foot span.chev { width: calc(52 * var(--u)); height: calc(52 * var(--u)); }
+
+  /* KOReader's bottom menu (ConfigDialog) with rakuyomi's row under it */
+  .ko-config { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; border-top: calc(3 * var(--u)) solid var(--ink); }
+  .ko-opts { padding: calc(14 * var(--u)) calc(40 * var(--u)) calc(6 * var(--u)); }
+  .ko-opt { display: flex; align-items: center; min-height: calc(92 * var(--u)); gap: calc(16 * var(--u)); }
+  .ko-opt .name { flex: 0 0 34%; font-size: calc(30 * var(--u)); padding-left: calc(56 * var(--u)); white-space: nowrap; }
+  .ko-opt.disabled { color: #aaa; }
+  .toggle { flex: 1; display: flex; border: calc(2 * var(--u)) solid var(--ink); border-radius: calc(10 * var(--u)); overflow: hidden; }
+  .toggle button { flex: 1; min-width: 0; background: #fff; border: 0; border-left: calc(2 * var(--u)) solid var(--ink); font-size: calc(23 * var(--u)); padding: calc(12 * var(--u)) 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toggle button:first-child { border-left: 0; }
+  .toggle button.on { background: #333; color: #fff; font-weight: 700; }
+  .ko-opt.disabled .toggle { border-color: #ccc; }
+  .ko-opt.disabled .toggle button { color: #bbb; border-color: #ccc; cursor: default; }
+  .progress-dots { flex: 1; display: flex; gap: calc(6 * var(--u)); }
+  .progress-dots i { flex: 1; height: calc(30 * var(--u)); border: calc(2 * var(--u)) solid currentColor; border-radius: calc(4 * var(--u)); }
+  .progress-dots i.f { background: currentColor; }
+  .ko-cfgtabs { display: flex; height: calc(92 * var(--u)); }
+  .ko-cfgtabs button { flex: 1; background: #fff; border: 0; border-top: calc(3 * var(--u)) solid var(--ink); padding: calc(14 * var(--u)) 0; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .ko-cfgtabs button.on { border-top-color: transparent; border-left: calc(3 * var(--u)) solid var(--ink); border-right: calc(3 * var(--u)) solid var(--ink); }
+  .ko-cfgtabs button span { width: calc(57 * var(--u)); height: calc(57 * var(--u)); }
+  .raku-row { border-top: calc(3 * var(--u)) solid var(--ink); display: flex; gap: calc(16 * var(--u)); padding: calc(14 * var(--u)) calc(40 * var(--u)); }
+  .raku-row .m-btn { height: calc(76 * var(--u)); font-size: calc(22 * var(--u)); border-width: calc(4 * var(--u)); flex: 0 0 calc(150 * var(--u)); }
+  .raku-row .m-btn.thin { border-width: calc(2 * var(--u)); }
+  .raku-row .m-btn.name { flex: 1 1 0; min-width: 0; }
+
+  /* Dialogs (MangaMenu: square, thick frame, hard shadow) */
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; padding: calc(60 * var(--u)); }
+  .dialog { background: #fff; border: calc(5 * var(--u)) solid var(--ink); box-shadow: calc(10 * var(--u)) calc(10 * var(--u)) 0 var(--ink); width: 100%; }
+  .dialog h3 { margin: 0; padding: calc(22 * var(--u)) calc(28 * var(--u)); border-bottom: calc(3 * var(--u)) solid var(--ink); font-size: calc(30 * var(--u)); }
+  .dialog button { display: block; width: 100%; text-align: center; background: #fff; border: 0; border-bottom: calc(2 * var(--u)) solid #ccc; padding: calc(22 * var(--u)); font-size: calc(28 * var(--u)); cursor: pointer; }
+  .dialog button:last-child { border-bottom: 0; }
+
+  /* Home (MangaHome.lua) */
+  .section-label { font-weight: 700; font-size: calc(22 * var(--u)); padding: calc(28 * var(--u)) calc(40 * var(--u)) calc(14 * var(--u)); }
+  .continue { margin: 0 calc(50 * var(--u)) 0 calc(40 * var(--u)); border: calc(5 * var(--u)) solid var(--ink); box-shadow: calc(10 * var(--u)) calc(10 * var(--u)) 0 var(--ink); display: flex; align-items: center; gap: calc(24 * var(--u)); padding: calc(18 * var(--u)) calc(20 * var(--u)); background: #fff; width: calc(100% - 90 * var(--u)); cursor: pointer; text-align: left; }
+  .continue .t { flex: 1; min-width: 0; }
+  .continue b { display: block; font-size: calc(34 * var(--u)); }
+  .continue small { display: block; font-size: calc(22 * var(--u)); color: #777; margin-top: calc(6 * var(--u)); }
+  .continue .go { width: calc(96 * var(--u)); height: calc(96 * var(--u)); background: var(--ink); flex: 0 0 auto; display: flex; align-items: center; justify-content: center; color: #fff; font-size: calc(54 * var(--u)); }
+  .htabs { display: flex; gap: calc(8 * var(--u)); margin: calc(36 * var(--u)) calc(40 * var(--u)) calc(12 * var(--u)); }
+  .htabs span { flex: 1; text-align: center; font-weight: 700; font-size: calc(22 * var(--u)); padding: calc(20 * var(--u)) 0; border: calc(5 * var(--u)) solid var(--ink); white-space: nowrap; }
+  .htabs span.on { background: var(--ink); color: #fff; }
+
+  /* Chapter page (ChapterListing.lua) */
+  .minfo { display: flex; gap: calc(26 * var(--u)); padding: calc(26 * var(--u)) calc(40 * var(--u)) calc(22 * var(--u)); border-bottom: calc(3 * var(--u)) solid var(--ink); }
+  .minfo .t { flex: 1; min-width: 0; }
+  .minfo b { display: block; font-size: calc(34 * var(--u)); }
+  .minfo small { display: block; font-size: calc(22 * var(--u)); color: #777; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: calc(16 * var(--u)); margin-top: calc(14 * var(--u)); }
+  .chips .m-btn { height: calc(64 * var(--u)); font-size: calc(21 * var(--u)); border-width: calc(4 * var(--u)); }
+
+  /* Around the device */
+  .controls h2, .log h2, .how h2 { font-size: 14px; letter-spacing: 1.5px; text-transform: uppercase; margin: 0 0 8px; }
+  .seg { display: flex; gap: 8px; flex-wrap: wrap; }
+  .seg button { flex: 1 1 140px; min-height: 44px; border: 3px solid var(--ink); background: var(--paper); font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; color: var(--ink); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .said { min-height: 1.6em; margin: 12px 0 0; text-align: center; font-weight: 700; font-size: 15px; }
+  .how ol { margin: 0; padding-left: 20px; font-size: 15px; }
+  .how li { margin-bottom: 6px; }
+  .note { font-size: 13px; color: var(--subtle); text-align: center; margin-top: 10px; }
+  .credit { font-size: 12px; color: var(--subtle); margin-top: 18px; }
+  kbd { border: 2px solid var(--ink); padding: 0 5px; font-size: 12px; font-weight: 700; }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><symbol id="i-appbar-navigation" viewBox="0 0 48 48"><rect style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" width="26" height="36" x="11" y="6" ry="3.0857143"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 23,6 V 18.333333 L 28,15 33,18.333333 V 6"/></symbol><symbol id="i-appbar-typeset" viewBox="0 0 48 48"><rect style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" width="26" height="36" x="11" y="6" ry="3.0857143"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,36 H 33"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,30 H 33"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,24 H 33"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,18 H 33"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,12 H 33"/></symbol><symbol id="i-appbar-settings" viewBox="0 0 48 48"><circle style="fill:none;stroke:#000000;stroke-width:1.8;stroke-miterlimit:4;stroke-dasharray:none" cx="10.666667" cy="10.666667" r="0"/><path style="fill:none;stroke:#000000;stroke-width:1.8;stroke-linejoin:round;stroke-miterlimit:4;stroke-dasharray:none" d="m 20.145359,6.6541203 -0.301144,4.5108827 a 13.491239,13.491239 0 0 0 -4.882292,2.819458 l -4.056657,-1.995077 -1.9273208,3.337676 -1.9273189,3.337676 3.7567677,2.51706 a 13.491239,13.491239 0 0 0 -0.298634,2.818203 13.491239,13.491239 0 0 0 0.298634,2.818204 l -3.7567677,2.517059 1.9273189,3.337677 1.9273208,3.337677 4.056657,-1.995076 a 13.491239,13.491239 0 0 0 4.882292,2.81946 l 0.301144,4.51088 h 3.854639 3.854642 L 28.155784,36.835 a 13.491239,13.491239 0 0 0 4.882291,-2.81946 l 4.056658,1.995076 1.92732,-3.337677 1.92732,-3.337677 -3.75677,-2.517059 a 13.491239,13.491239 0 0 0 0.298637,-2.818204 13.491239,13.491239 0 0 0 -0.298637,-2.818203 l 3.75677,-2.51706 -1.92732,-3.337676 -1.92732,-3.337676 -4.056658,1.995077 A 13.491239,13.491239 0 0 0 28.155784,11.165003 L 27.85464,6.6541203 h -3.854642 z"/><circle style="fill:none;stroke:#000000;stroke-width:1.8;stroke-linejoin:round;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" cx="24" cy="24" r="5.2941175"/></symbol><symbol id="i-appbar-tools" viewBox="0 0 48 48"><path d="m 40.467883,38.234366 -2.422047,2.42205 c -0.665273,0.661327 -1.739716,0.661327 -2.40499,0 L 15.377507,20.427189 c -0.554664,0.160689 -1.128271,0.246729 -1.705669,0.25585 -4.6814264,-0.0033 -7.9688911,-4.61275 -6.4474257,-9.040041 l 4.3323977,4.332397 0.904005,-0.904005 2.422048,-2.422048 0.904005,-0.904005 -4.332398,-4.3323971 c 4.427291,-1.5214653 9.036699,1.7659987 9.040042,6.4474271 -0.0091,0.577397 -0.09516,1.151004 -0.255851,1.705667 l 20.229222,20.263339 c 0.66133,0.665273 0.66133,1.73972 0,2.404993 M 7.3438089,35.829373 c -0.6613276,0.665273 -0.6613276,1.73972 0,2.404993 l 2.422049,2.42205 c 0.6652751,0.661327 1.7397181,0.661327 2.4049931,0 l 9.330005,-9.31295 -4.827042,-4.827041 z M 37.551193,7.0376926 30.728521,10.449029 v 3.411338 l -3.701301,3.701299 3.411337,3.411336 3.701299,-3.7013 h 3.411337 l 3.411337,-6.822673 z" style="fill:none;stroke:#000000;stroke-width:1.8;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"/></symbol><symbol id="i-appbar-search" viewBox="0 0 48 48"><circle style="fill:none;stroke:#000000;stroke-width:1.8;stroke-linejoin:round;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" cx="29.666939" cy="17.963961" r="11.666667"/><path style="fill:none;stroke:#000000;stroke-width:1.8;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 6.4711313,41.89797 21.471131,26.897968"/></symbol><symbol id="i-appbar-filebrowser" viewBox="0 0 48 48"><rect style="fill:none;stroke:#000000;stroke-width:2" width="24" height="34" x="12" y="7" ry="0.98060471"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 12,24.000002 H 36"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="m 21,29 h 6"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="m 21,11 h 6"/></symbol><symbol id="i-appbar-menu" viewBox="4 2 40 40"><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 8,11 H 40"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 8,23 H 40"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 8,34 H 40"/></symbol><symbol id="i-appbar-rotation" viewBox="0 0 48 48"><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" d="m 39,20 1.485714,-1e-6 C 41.87863,19.999998 43,21.155335 43,22.590438 V 24 m 0,3 v 6 m 0,3 v 1.409562 C 43,38.844666 41.87863,40 40.485714,40 H 39 m -3,0 h -5 m -3,0 H 22 M 25,20.000006 28,20 m 3,0 h 5"/><rect style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" width="19" height="30.000002" x="6" y="9.9999971" ry="2.5714288"/><g transform="translate(2.3668145,0.61145338)"><path style="fill:none;stroke:#000000;stroke-width:1.6;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" d="m 26.343863,5.1077763 c 6.403668,0.3263125 9.324525,2.1415081 11.18675,6.5671527"/><path style="fill:none;stroke:#000000;stroke-width:1.6;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" d="m 32.850146,10.883255 4.82549,1.035239 1.038824,-4.8422044"/><path style="fill:none;stroke:#000000;stroke-width:1.6;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" d="m 30.427529,2.3363607 -4.083666,2.7714156 2.781015,4.09781"/></g></symbol><symbol id="i-appbar-crop" viewBox="0 0 48 48"><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" d="M 43,35 H 19.878049 C 16.06761,35 13,31.93239 13,28.121953 V 4.9999999"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" d="m 5,13 h 8.333333 M 18,13 28.195641,13 c 3.810439,0 6.905789,3.067711 6.878049,6.878049 L 35,30 m 0,4.333333 V 43"/></symbol><symbol id="i-appbar-pagefit" viewBox="0 0 48 48"><rect style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" width="26" height="36" x="11" y="6" ry="3.0857146"/><g transform="matrix(0.33333333,0,0,0.33333334,3.6666667,0)" style="stroke-width:5.99999997"><path style="fill:none;stroke:#000000;stroke-width:5.09999997;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 49,39 61,27 73,39"/><path style="fill:none;stroke:#000000;stroke-width:5.09999997;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 73,102 61,114 49,102"/><path style="fill:none;stroke:#000000;stroke-width:5.09999997;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 79,60 91,72 79,84"/><path style="fill:none;stroke:#000000;stroke-width:5.09999997;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 43,84 31,72 43,60"/><path style="fill:none;stroke:#000000;stroke-width:5.99999997;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 61,114 V 27"/><path style="fill:none;stroke:#000000;stroke-width:6;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 91.000001,72 H 31"/></g></symbol><symbol id="i-appbar-pageview" viewBox="0 0 48 48"><rect style="fill:none;stroke:#000000;stroke-width:2;stroke-linejoin:round" width="26" height="36" x="11" y="6" ry="3.0857143"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,19 H 26"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,15 H 33.000001"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,11 H 33.000001"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,35 H 26.127273"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,31 H 32.999999"/><path style="fill:none;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 15,27 H 33"/></symbol><symbol id="i-appbar-textsize" viewBox="0 0 48 48"><path style="color:#000000;font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:medium;line-height:normal;font-family:sans-serif;font-variant-ligatures:normal;font-variant-position:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-alternates:normal;font-variant-east-asian:normal;font-feature-settings:normal;font-variation-settings:normal;text-indent:0;text-align:start;text-decoration:none;text-decoration-line:none;text-decoration-style:solid;text-decoration-color:#000000;letter-spacing:normal;word-spacing:normal;text-transform:none;writing-mode:lr-tb;direction:ltr;text-orientation:mixed;dominant-baseline:auto;baseline-shift:baseline;text-anchor:start;white-space:normal;shape-padding:0;shape-margin:0;inline-size:0;clip-rule:nonzero;display:inline;overflow:visible;visibility:visible;opacity:1;isolation:auto;mix-blend-mode:normal;color-interpolation:sRGB;color-interpolation-filters:linearRGB;solid-color:#000000;solid-opacity:1;vector-effect:none;fill:#000000;fill-opacity:1;fill-rule:nonzero;stroke:none;stroke-width:4.57311;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;color-rendering:auto;image-rendering:auto;shape-rendering:auto;text-rendering:auto;enable-background:accumulate;stop-color:#000000;stop-opacity:1" d="M 17.177734 8.0117188 L 3.1660156 42 L 5 42 L 18.666016 9.3339844 L 28.988281 33.849609 L 29.943359 31.583984 L 20.166016 8.0117188 L 17.177734 8.0117188 z "/><path style="fill:#000000;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 8.9999999,30.666666 H 28.101993"/><path style="color:#000000;font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:medium;line-height:normal;font-family:sans-serif;font-variant-ligatures:normal;font-variant-position:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-alternates:normal;font-variant-east-asian:normal;font-feature-settings:normal;font-variation-settings:normal;text-indent:0;text-align:start;text-decoration:none;text-decoration-line:none;text-decoration-style:solid;text-decoration-color:#000000;letter-spacing:normal;word-spacing:normal;text-transform:none;writing-mode:lr-tb;direction:ltr;text-orientation:mixed;dominant-baseline:auto;baseline-shift:baseline;text-anchor:start;white-space:normal;shape-padding:0;shape-margin:0;inline-size:0;clip-rule:nonzero;display:inline;overflow:visible;visibility:visible;opacity:1;isolation:auto;mix-blend-mode:normal;color-interpolation:sRGB;color-interpolation-filters:linearRGB;solid-color:#000000;solid-opacity:1;vector-effect:none;fill:#000000;fill-opacity:1;fill-rule:nonzero;stroke:none;stroke-width:4;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;color-rendering:auto;image-rendering:auto;shape-rendering:auto;text-rendering:auto;enable-background:accumulate;stop-color:#000000;stop-opacity:1" d="M 35.276693,23.666667 27.557291,42 h 1.946615 L 36.5,25.384766 43.496093,42 h 1.946613 l -7.7194,-18.333333 z"/><path style="fill:#000000;stroke:#000000;stroke-width:2;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" d="M 31.333333,35 H 41.5"/></symbol><symbol id="i-appbar-contrast" viewBox="0 0 48 48"><circle style="fill:none;stroke:#000000;stroke-width:2;stroke-opacity:1" cx="24" cy="24" r="18"/><g transform="matrix(0.94893046,0,0,0.94893046,1.2256689,1.2256689)" style="stroke-width:1.05382"><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 34.647367,34.647367 A 15.057651,15.057651 0 0 1 19.263695,38.293364 15.057651,15.057651 0 0 1 9.1013336,26.182334 15.057651,15.057651 0 0 1 15.363286,11.665495 Z"/><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 17.725455,14.967274 8.9454555,23.747273"/><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 21.489092,18.73091 9.965965,30.254037"/><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 25.252728,22.494546 13.224147,34.52313"/><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="M 28.640001,26.634546 17.364146,37.910402"/><path style="fill:none;stroke:#000000;stroke-width:1.8968724;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;stroke-miterlimit:4;stroke-dasharray:none" d="m 32.027273,31.527274 -7.888581,7.51222"/></g></symbol><symbol id="i-chevron-up" viewBox="0 0 48 48"><path fill="#000000" fill-opacity="1" stroke-width="0.205196" stroke-linejoin="round" d="M 23.999999,18.682479 8.0000001,33.833334 V 29.727073 L 24.000112,14.166666 40,29.727073 v 4.106261 z"/></symbol></svg>
+<main>
+<header class="page-head">
+  <h1>TRY THE READER</h1>
+  <p>A working model of rakuyomi inside KOReader, right in your browser. Tap the screen like you would on your Kindle.</p>
+</header>
+
+<div class="layout">
+  <div class="device-col">
+    <div class="device">
+      <div class="screen" id="screen" role="group" aria-label="E-reader screen"></div>
+    </div>
+    <p class="said" id="log" aria-live="polite"></p>
+    <p class="note">Keys: <kbd>←</kbd> <kbd>→</kbd> pages · <kbd>M</kbd> menu · <kbd>Esc</kbd> close</p>
+  </div>
+
+  <div class="side">
+    <section class="controls">
+      <h2>Reading direction</h2>
+      <div class="seg" id="dir-seg">
+        <button type="button" data-viewer="rtl">Right to left (manga)</button>
+        <button type="button" data-viewer="ltr">Left to right (comics)</button>
+        <button type="button" data-viewer="vertical">Vertical (webtoon)</button>
+        <button type="button" data-viewer="scroll">Continuous scroll</button>
+      </div>
+      <div class="seg" style="margin-top:8px">
+        <button type="button" id="zones-btn" aria-pressed="false">Show tap zones</button>
+        <button type="button" id="reset-btn">Start over</button>
+      </div>
+    </section>
+
+    <section class="how">
+      <h2>Try this</h2>
+      <ol>
+        <li>Turn past the last page: <b>NEXT CHAPTER</b> appears where you tap.</li>
+        <li>Switch direction: NEXT moves with your taps.</li>
+        <li>Tap the bottom for the menu, the top for KOReader's.</li>
+      </ol>
+    </section>
+
+    <p class="credit">The pages are drawn for this demo. KOReader's icons are by Austin Andrews (CC BY 3.0 / SIL OFL 1.1); the font is Noto Sans (SIL OFL 1.1).</p>
+  </div>
+</div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  if (window.self !== window.top || /[?&]embed\b/.test(location.search)) document.body.classList.add("embedded");
+
+  var LAST_CHAPTER = 14;
+  var TITLE = "Sample Manga";
+  var SOURCE = "MangaSite";
+  var screen = document.getElementById("screen");
+  var logEl = document.getElementById("log");
+
+  function fresh() {
+    var read = {};
+    for (var c = 1; c < 12; c++) read[c] = true;
+    return { screen: "reader", ch: 12, page: 1, viewer: "rtl", bar: null, toolbar: false, dialog: false, komenu: false,
+      cfgTab: 3, zones: false, read: read, msg: "Tap the page to start." };
+  }
+  var s = fresh();
+
+  function pagesOf(ch) { return ch % 2 ? 6 : 7; }
+  function name(ch) { return "Ch. " + ch; }
+  function forwardOnLeft() { return s.viewer === "rtl"; }
+  function say(text) { s.msg = text; }
+  var VIEWERS = { rtl: ["RTL", "Right to left (manga)"], ltr: ["LTR", "Left to right (comics)"],
+    vertical: ["VERTICAL", "Vertical (webtoon)"], scroll: ["SCROLL", "Continuous scroll"] };
+  function icon(id) { return '<svg class="ico" aria-hidden="true"><use href="#i-' + id + '"/></svg>'; }
+
+  // ---- Reading -------------------------------------------------------------
+  function forward() {
+    var pages = pagesOf(s.ch);
+    if (s.page < pages) { s.page++; s.bar = null; say(""); return; }
+    if (s.bar !== "end") { s.bar = "end"; say("End of chapter. Turn again for " + name(s.ch + 1) + "."); return; }
+    nextChapter(true);
+  }
+  function back() {
+    if (s.page > 1) { s.page--; s.bar = null; say(""); return; }
+    if (s.bar !== "start") {
+      s.bar = "start";
+      say(s.ch > 1 ? "Start of chapter. Turn back again for " + name(s.ch - 1) + "." : "This is the first chapter.");
+      return;
+    }
+    prevChapter(true);
+  }
+  function nextChapter(finished) {
+    if (finished) s.read[s.ch] = true;
+    if (s.ch >= LAST_CHAPTER) {
+      s.screen = "mangapage"; s.bar = null; s.toolbar = false;
+      say(finished ? "Finished: back to the chapter list." : "No next chapter yet.");
+      return;
+    }
+    s.ch++; s.page = 1; s.bar = null; s.toolbar = false;
+    say(name(s.ch) + (finished ? ". " + name(s.ch - 1) + " marked read." : "."));
+  }
+  function prevChapter(atEnd) {
+    if (s.ch <= 1) { say("This is the first chapter."); return; }
+    s.ch--; s.bar = null; s.toolbar = false; s.page = atEnd ? pagesOf(s.ch) : 1;
+    say(name(s.ch) + (atEnd ? ", last page." : "."));
+  }
+  // KOReader's tap zones: a narrow strip turns back, the rest of the page
+  // turns forward, and they swap sides when pages turn right to left.
+  function tapSide(side) { tap((side === "left") === forwardOnLeft()); }
+  function tap(isForward) {
+    if (s.dialog) { s.dialog = false; render(); return; }
+    if (s.komenu) { s.komenu = false; render(); return; }
+    if (s.toolbar) { s.toolbar = false; say(""); render(); return; }
+    if (isForward) forward(); else back();
+    render();
+  }
+  function goHome() { s.screen = "home"; s.toolbar = false; s.komenu = false; s.bar = null; say("Home."); render(); }
+  function openList() { s.screen = "list"; s.toolbar = false; say("Pick a chapter."); render(); }
+  function setViewer(v) {
+    s.viewer = v; s.dialog = false;
+    say(v === "rtl" ? "Right to left: NEXT is on the left." : v === "ltr" ? "Left to right: NEXT is on the right." : "Webtoon: one long strip.");
+    render();
+  }
+
+  // ---- Drawing the manga pages ----------------------------------------------
+  // Each page is drawn from panels; each panel is one of a few kinds of scene,
+  // inked in black and white with screentone, like a printed manga page.
+  function rnd(seed) { var x = Math.sin(seed * 9301 + 49297) * 233280; return x - Math.floor(x); }
+  function f(n) { return Math.round(n * 10) / 10; }
+  var LETTER = "'Comic Neue','Comic Sans MS','Chalkboard SE','Noto Sans',sans-serif";
+
+  // A character from the chest up. Coordinates are around the head's centre.
+  function person(cx, cy, r, o) {
+    o = o || {};
+    var face = o.facing || 1, hair = o.hair || 0, mood = o.mood || 0, out = "";
+    var fx = face * r * 0.1;
+    // Back hair (behind the head)
+    if (hair === 1) out += '<path d="M' + f(cx - r * 1.18) + " " + f(cy - r * 0.2) + "C" + f(cx - r * 1.35) + " " + f(cy + r * 0.9) + " " + f(cx - r * 1.05) + " " + f(cy + r * 1.45) + " " + f(cx - r * 0.7) + " " + f(cy + r * 1.5) + "L" + f(cx + r * 0.7) + " " + f(cy + r * 1.5) + "C" + f(cx + r * 1.05) + " " + f(cy + r * 1.45) + " " + f(cx + r * 1.35) + " " + f(cy + r * 0.9) + " " + f(cx + r * 1.18) + " " + f(cy - r * 0.2) + 'Z" fill="#111"/>';
+    if (hair === 2) out += '<path d="M' + f(cx - face * r * 0.9) + " " + f(cy - r * 0.6) + "C" + f(cx - face * r * 2.1) + " " + f(cy - r * 0.9) + " " + f(cx - face * r * 2.0) + " " + f(cy + r * 1.2) + " " + f(cx - face * r * 1.5) + " " + f(cy + r * 1.9) + "C" + f(cx - face * r * 1.45) + " " + f(cy + r * 0.9) + " " + f(cx - face * r * 1.25) + " " + f(cy) + " " + f(cx - face * r * 0.7) + " " + f(cy - r * 0.3) + 'Z" fill="#111"/>';
+    // Shoulders and a school uniform with a sailor collar
+    var sy = cy + r * 1.55, sw = r * 1.9, bottom = cy + r * 4;
+    out += '<path d="M' + f(cx - r * 0.32) + " " + f(cy + r * 0.95) + "L" + f(cx - r * 0.32) + " " + f(sy) + "C" + f(cx - sw * 0.7) + " " + f(sy + r * 0.05) + " " + f(cx - sw) + " " + f(sy + r * 0.35) + " " + f(cx - sw * 1.05) + " " + f(bottom) +
+      "L" + f(cx + sw * 1.05) + " " + f(bottom) + "C" + f(cx + sw) + " " + f(sy + r * 0.35) + " " + f(cx + sw * 0.7) + " " + f(sy + r * 0.05) + " " + f(cx + r * 0.32) + " " + f(sy) + "L" + f(cx + r * 0.32) + " " + f(cy + r * 0.95) + 'Z" fill="#fff" stroke="#111" stroke-width="' + f(r * 0.06) + '" stroke-linejoin="round"/>';
+    // The collar: a dark flap from the shoulders down to a V, with a white stripe
+    out += '<path d="M' + f(cx - r * 0.36) + " " + f(sy - r * 0.02) + "L" + f(cx - sw * 0.82) + " " + f(sy + r * 0.32) + "L" + f(cx) + " " + f(sy + r * 1.55) + "L" + f(cx + sw * 0.82) + " " + f(sy + r * 0.32) + "L" + f(cx + r * 0.36) + " " + f(sy - r * 0.02) + "L" + f(cx) + " " + f(sy + r * 0.75) + 'Z" fill="#111"/>';
+    out += '<path d="M' + f(cx - sw * 0.68) + " " + f(sy + r * 0.38) + "L" + f(cx) + " " + f(sy + r * 1.32) + "L" + f(cx + sw * 0.68) + " " + f(sy + r * 0.38) + '" fill="none" stroke="#fff" stroke-width="' + f(r * 0.045) + '"/>';
+    out += '<path d="M' + f(cx - r * 0.3) + " " + f(sy + r * 1.5) + "Q" + f(cx) + " " + f(sy + r * 1.35) + " " + f(cx + r * 0.3) + " " + f(sy + r * 1.5) + "L" + f(cx + r * 0.12) + " " + f(sy + r * 2.15) + "L" + f(cx - r * 0.12) + " " + f(sy + r * 2.15) + 'Z" fill="#fff" stroke="#111" stroke-width="' + f(r * 0.04) + '"/>';
+    out += '<path d="M' + f(cx + face * sw * 0.35) + " " + f(sy + r * 1.5) + "L" + f(cx + face * sw * 1.05) + " " + f(bottom) + "L" + f(cx + face * sw * 0.45) + " " + f(bottom) + 'Z" fill="url(#tone)"/>';
+    // Neck shadow
+    out += '<path d="M' + f(cx - r * 0.32) + " " + f(cy + r * 1.0) + "Q" + f(cx) + " " + f(cy + r * 1.35) + " " + f(cx + r * 0.32) + " " + f(cy + r * 1.0) + 'Z" fill="url(#tone)"/>';
+    // Face: a rounded head narrowing to a chin
+    out += '<path d="M' + f(cx - r) + " " + f(cy - r * 0.2) + "C" + f(cx - r) + " " + f(cy + r * 0.55) + " " + f(cx - r * 0.45) + " " + f(cy + r * 1.1) + " " + f(cx + fx) + " " + f(cy + r * 1.18) +
+      "C" + f(cx + r * 0.45) + " " + f(cy + r * 1.1) + " " + f(cx + r) + " " + f(cy + r * 0.55) + " " + f(cx + r) + " " + f(cy - r * 0.2) +
+      "C" + f(cx + r) + " " + f(cy - r * 1.35) + " " + f(cx - r) + " " + f(cy - r * 1.35) + " " + f(cx - r) + " " + f(cy - r * 0.2) + 'Z" fill="#fff" stroke="#111" stroke-width="' + f(r * 0.06) + '"/>';
+    // Ear
+    out += '<path d="M' + f(cx - face * r * 0.98) + " " + f(cy + r * 0.05) + "q" + f(-face * r * 0.22) + " " + f(r * 0.1) + " " + f(-face * r * 0.05) + " " + f(r * 0.45) + '" fill="#fff" stroke="#111" stroke-width="' + f(r * 0.05) + '"/>';
+    // Eyes
+    var ey = cy + r * 0.18, ew = r * 0.3, eh = r * (mood === 2 ? 0.42 : 0.38);
+    [-1, 1].forEach(function (side) {
+      var ex = cx + side * r * 0.44 + fx * 0.6;
+      if (mood === 3) { // smiling, eyes closed
+        out += '<path d="M' + f(ex - ew) + " " + f(ey + r * 0.05) + "Q" + f(ex) + " " + f(ey - r * 0.22) + " " + f(ex + ew) + " " + f(ey + r * 0.05) + '" fill="none" stroke="#111" stroke-width="' + f(r * 0.09) + '" stroke-linecap="round"/>';
+        return;
+      }
+      out += '<path d="M' + f(ex - ew) + " " + f(ey - eh * 0.25) + "Q" + f(ex) + " " + f(ey - eh * 1.05) + " " + f(ex + ew) + " " + f(ey - eh * 0.3) + "L" + f(ex + ew * 0.8) + " " + f(ey + eh * 0.75) + "Q" + f(ex) + " " + f(ey + eh * 1.0) + " " + f(ex - ew * 0.85) + " " + f(ey + eh * 0.7) + 'Z" fill="#fff"/>';
+      var ir = mood === 2 ? ew * 0.42 : ew * 0.72, ix = ex + face * ew * 0.12;
+      out += '<ellipse cx="' + f(ix) + '" cy="' + f(ey + eh * 0.15) + '" rx="' + f(ir) + '" ry="' + f(ir * 1.3) + '" fill="#111"/>';
+      if (mood !== 2) out += '<ellipse cx="' + f(ix) + '" cy="' + f(ey + eh * 0.42) + '" rx="' + f(ir * 0.7) + '" ry="' + f(ir * 0.45) + '" fill="#6a6a6a"/>';
+      out += '<circle cx="' + f(ix - ir * 0.35) + '" cy="' + f(ey - eh * 0.12) + '" r="' + f(ir * 0.32) + '" fill="#fff"/><circle cx="' + f(ix + ir * 0.35) + '" cy="' + f(ey + eh * 0.42) + '" r="' + f(ir * 0.14) + '" fill="#fff"/>';
+      // Upper lash with a flick at the outer corner, and a short lower lash
+      out += '<path d="M' + f(ex - ew * 1.05) + " " + f(ey - eh * 0.2) + "Q" + f(ex) + " " + f(ey - eh * 1.12) + " " + f(ex + ew * 1.08) + " " + f(ey - eh * 0.32) + "L" + f(ex + side * ew * 0.35 + ew * 0.85) + " " + f(ey - eh * 0.55) + '" fill="none" stroke="#111" stroke-width="' + f(r * 0.1) + '" stroke-linecap="round" stroke-linejoin="round"/>';
+      out += '<path d="M' + f(ex - ew * 0.5) + " " + f(ey + eh * 0.86) + "Q" + f(ex) + " " + f(ey + eh * 0.98) + " " + f(ex + ew * 0.55) + " " + f(ey + eh * 0.8) + '" fill="none" stroke="#111" stroke-width="' + f(r * 0.035) + '"/>';
+      // Brows: angry slants in, surprised arches up
+      var by = ey - eh * (mood === 2 ? 1.75 : 1.4), tilt = mood === 1 ? side * r * 0.12 : (mood === 2 ? -r * 0.06 : 0);
+      out += '<path d="M' + f(ex - ew) + " " + f(by - (mood === 1 ? 0 : tilt) + (side < 0 && mood === 1 ? -tilt : 0)) + "Q" + f(ex) + " " + f(by - r * 0.12) + " " + f(ex + ew) + " " + f(by + (mood === 1 ? tilt * -side : tilt)) + '" fill="none" stroke="#111" stroke-width="' + f(r * 0.07) + '" stroke-linecap="round"/>';
+    });
+    // Nose and mouth
+    out += '<path d="M' + f(cx + fx + face * r * 0.04) + " " + f(cy + r * 0.52) + "l" + f(-face * r * 0.06) + " " + f(r * 0.1) + '" stroke="#111" stroke-width="' + f(r * 0.04) + '" fill="none"/>';
+    var my = cy + r * 0.82, mx = cx + fx;
+    if (mood === 1) out += '<path d="M' + f(mx - r * 0.26) + " " + f(my - r * 0.04) + "Q" + f(mx) + " " + f(my - r * 0.12) + " " + f(mx + r * 0.26) + " " + f(my - r * 0.04) + "Q" + f(mx + r * 0.1) + " " + f(my + r * 0.32) + " " + f(mx) + " " + f(my + r * 0.32) + "Q" + f(mx - r * 0.1) + " " + f(my + r * 0.32) + " " + f(mx - r * 0.26) + " " + f(my - r * 0.04) + 'Z" fill="#111"/>';
+    else if (mood === 2) out += '<ellipse cx="' + f(mx) + '" cy="' + f(my + r * 0.04) + '" rx="' + f(r * 0.08) + '" ry="' + f(r * 0.12) + '" fill="#111"/>';
+    else if (mood === 3) out += '<path d="M' + f(mx - r * 0.2) + " " + f(my - r * 0.05) + "Q" + f(mx) + " " + f(my + r * 0.22) + " " + f(mx + r * 0.2) + " " + f(my - r * 0.05) + 'Z" fill="#111"/>';
+    else out += '<path d="M' + f(mx - r * 0.13) + " " + f(my) + "L" + f(mx + r * 0.13) + " " + f(my) + '" stroke="#111" stroke-width="' + f(r * 0.05) + '"/>';
+    // Blush, as hatching
+    if (mood === 2 || mood === 3) [-1, 1].forEach(function (side) {
+      for (var i = 0; i < 3; i++) out += '<line x1="' + f(cx + side * r * 0.5 + i * r * 0.1 - r * 0.1) + '" y1="' + f(cy + r * 0.6) + '" x2="' + f(cx + side * r * 0.5 + i * r * 0.1 - r * 0.18) + '" y2="' + f(cy + r * 0.72) + '" stroke="#111" stroke-width="' + f(r * 0.025) + '"/>';
+    });
+    // Front hair: a cap with pointed bangs, and a highlight
+    var top;
+    if (hair === 0) {
+      // A crown of spikes around the top of the head
+      var pts = [], N = 9, hy = cy - r * 0.2;
+      pts.push(f(cx - r * 1.12) + " " + f(cy + r * 0.05));
+      for (var j = 0; j <= N * 2; j++) {
+        var ang = Math.PI * (1.02 + j * 0.96 / (N * 2)), tip = j % 2 === 1;
+        var rad = tip ? r * (1.5 + rnd(j * 3 + r) * 0.28) : r * 1.08;
+        var bend = tip ? face * r * 0.12 : 0;
+        pts.push(f(cx + Math.cos(ang) * rad + bend) + " " + f(hy + Math.sin(ang) * rad * 0.95));
+      }
+      pts.push(f(cx + r * 1.12) + " " + f(cy + r * 0.05));
+      top = "M" + pts.join("L");
+    } else {
+      top = "M" + f(cx - r * 1.12) + " " + f(cy + (hair === 1 ? r * 0.35 : r * 0.05)) + "C" + f(cx - r * 1.3) + " " + f(cy - r * 1.45) + " " + f(cx + r * 1.3) + " " + f(cy - r * 1.45) + " " + f(cx + r * 1.12) + " " + f(cy + (hair === 1 ? r * 0.35 : r * 0.05));
+    }
+    var n = hair === 0 ? 6 : 5, zig = "";
+    for (var i = 0; i <= n; i++) {
+      var t = i / n, x = cx + r * 1.1 - t * r * 2.2;
+      var deep = (i % 2 === 0) ? (hair === 0 ? r * 0.05 : -r * 0.05) : -r * 0.42 + rnd(i + r) * r * 0.12;
+      zig += "L" + f(x + face * r * 0.08 * (i % 2)) + " " + f(cy - r * 0.15 - deep * (hair === 1 ? 0.5 : 1));
+    }
+    out += '<path d="' + top + zig + 'Z" fill="#111"/>';
+    out += '<path d="M' + f(cx - r * 0.75) + " " + f(cy - r * 0.95) + "Q" + f(cx - r * 0.1) + " " + f(cy - r * 1.18) + " " + f(cx + r * 0.6) + " " + f(cy - r * 0.92) + '" fill="none" stroke="#fff" stroke-width="' + f(r * 0.09) + '" stroke-dasharray="' + f(r * 0.28) + " " + f(r * 0.12) + '" stroke-linecap="round"/>';
+    if (o.sweat) out += '<path d="M' + f(cx + face * r * 1.05) + " " + f(cy - r * 0.55) + "q" + f(r * 0.14) + " " + f(r * 0.3) + " 0 " + f(r * 0.38) + "q" + f(-r * 0.14) + " " + f(-r * 0.08) + " 0 " + f(-r * 0.38) + 'Z" fill="#fff" stroke="#111" stroke-width="' + f(r * 0.04) + '"/>';
+    return out;
+  }
+
+  // A speech bubble: words in capitals, a tail pointing at the speaker.
+  function bubble(x, y, lines, tx, ty, size) {
+    size = size || 24;
+    var w = 0; lines.forEach(function (l) { w = Math.max(w, l.length); });
+    var bw = w * size * 0.66 + size * 2, bh = lines.length * size * 1.15 + size * 1.6;
+    var cx = x + bw / 2, cy = y + bh / 2;
+    var out = '<path d="M' + f(cx - bw * 0.12) + " " + f(cy + bh * 0.4) + "L" + f(tx) + " " + f(ty) + "L" + f(cx + bw * 0.1) + " " + f(cy + bh * 0.42) + 'Z" fill="#fff" stroke="#111" stroke-width="3" stroke-linejoin="round"/>';
+    out += '<ellipse cx="' + f(cx) + '" cy="' + f(cy) + '" rx="' + f(bw / 2) + '" ry="' + f(bh / 2) + '" fill="#fff" stroke="#111" stroke-width="3"/>';
+    out += '<path d="M' + f(cx - bw * 0.1) + " " + f(cy + bh * 0.42) + "L" + f(cx + bw * 0.08) + " " + f(cy + bh * 0.44) + '" stroke="#fff" stroke-width="5"/>';
+    lines.forEach(function (l, i) {
+      out += '<text x="' + f(cx) + '" y="' + f(cy - (lines.length - 1) * size * 0.575 + i * size * 1.15 + size * 0.36) + '" text-anchor="middle" font-family="' + LETTER + '" font-size="' + size + '" font-weight="700" fill="#111">' + l + "</text>";
+    });
+    return out;
+  }
+  function caption(x, y, text, size) {
+    size = size || 26;
+    var w = text.length * size * 0.62 + size * 1.4, h = size * 2;
+    return '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="#fff" stroke="#111" stroke-width="3"/>' +
+      '<text x="' + f(x + w / 2) + '" y="' + f(y + h / 2 + size * 0.36) + '" text-anchor="middle" font-family="' + LETTER + '" font-size="' + size + '" font-weight="700" fill="#111">' + text + "</text>";
+  }
+  function sfx(x, y, text, size, rot) {
+    return '<text x="' + f(x) + '" y="' + f(y) + '" text-anchor="middle" font-family="Impact,\'Arial Black\',sans-serif" font-size="' + f(size) + '" fill="#111" stroke="#fff" stroke-width="' + f(size * 0.16) + '" paint-order="stroke" stroke-linejoin="round" transform="rotate(' + rot + " " + f(x) + " " + f(y) + ')" letter-spacing="2">' + text + "</text>";
+  }
+  function focusLines(x, y, w, h, cx, cy, seed) {
+    var out = "", R = Math.max(w, h) * 1.2, n = 70, i;
+    for (i = 0; i < n; i++) {
+      var a = (i / n) * Math.PI * 2 + rnd(seed + i) * 0.05, wd = 0.01 + rnd(seed + i * 7) * 0.025;
+      var inner = Math.min(w, h) * (0.34 + rnd(seed + i * 3) * 0.18);
+      out += '<path d="M' + f(cx + Math.cos(a) * inner) + " " + f(cy + Math.sin(a) * inner) + "L" + f(cx + Math.cos(a - wd) * R) + " " + f(cy + Math.sin(a - wd) * R) + "L" + f(cx + Math.cos(a + wd) * R) + " " + f(cy + Math.sin(a + wd) * R) + 'Z" fill="#111"/>';
+    }
+    return out;
+  }
+  function speedLines(x, y, w, h, seed, dir) {
+    var out = "", i;
+    for (i = 0; i < 26; i++) {
+      var ly = y + rnd(seed + i) * h, len = w * (0.3 + rnd(seed + i * 5) * 0.6), lx = dir > 0 ? x + w - len : x;
+      out += '<path d="M' + f(lx) + " " + f(ly) + "L" + f(lx + len) + " " + f(ly - 1.5) + "L" + f(lx + len) + " " + f(ly + 1.5) + 'Z" fill="#111"/>';
+    }
+    return out;
+  }
+  function cloud(cx, cy, s) {
+    var out = "";
+    [[-1, 0.2, 0.7], [-0.4, -0.25, 0.9], [0.35, -0.2, 0.85], [1, 0.2, 0.65], [0, 0.3, 0.8]].forEach(function (c) {
+      out += '<circle cx="' + f(cx + c[0] * s) + '" cy="' + f(cy + c[1] * s) + '" r="' + f(c[2] * s) + '" fill="#fff" stroke="#111" stroke-width="2.5"/>';
+    });
+    out += '<rect x="' + f(cx - s * 1.5) + '" y="' + f(cy + s * 0.15) + '" width="' + f(s * 3) + '" height="' + f(s * 0.9) + '" fill="#fff"/>';
+    return out;
+  }
+  function school(x, y, w, h, seed) {
+    var out = '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h * 0.5) + '" fill="url(#dots)"/>';
+    out += cloud(x + w * 0.25, y + h * 0.2, h * 0.08) + cloud(x + w * 0.75, y + h * 0.12, h * 0.06);
+    var by = y + h * 0.42, bh = h * 0.42, bx = x + w * 0.08, bw = w * 0.84;
+    out += '<rect x="' + f(bx) + '" y="' + f(by) + '" width="' + f(bw) + '" height="' + f(bh) + '" fill="#fff" stroke="#111" stroke-width="3"/>';
+    out += '<rect x="' + f(bx + bw * 0.42) + '" y="' + f(by - bh * 0.28) + '" width="' + f(bw * 0.16) + '" height="' + f(bh * 0.3) + '" fill="#fff" stroke="#111" stroke-width="3"/>';
+    out += '<circle cx="' + f(bx + bw * 0.5) + '" cy="' + f(by - bh * 0.13) + '" r="' + f(bh * 0.09) + '" fill="#fff" stroke="#111" stroke-width="2.5"/><path d="M' + f(bx + bw * 0.5) + " " + f(by - bh * 0.13) + "v" + f(-bh * 0.06) + "M" + f(bx + bw * 0.5) + " " + f(by - bh * 0.13) + "h" + f(bh * 0.05) + '" stroke="#111" stroke-width="2"/>';
+    for (var row = 0; row < 3; row++) for (var col = 0; col < 9; col++) {
+      if (col === 4) continue;
+      var wx = bx + bw * 0.04 + col * bw * 0.105, wy = by + bh * 0.12 + row * bh * 0.27;
+      out += '<rect x="' + f(wx) + '" y="' + f(wy) + '" width="' + f(bw * 0.07) + '" height="' + f(bh * 0.17) + '" fill="' + (rnd(seed + row * 9 + col) > 0.7 ? "#111" : "url(#tone)") + '" stroke="#111" stroke-width="1.5"/>';
+    }
+    out += '<rect x="' + f(bx + bw * 0.45) + '" y="' + f(by + bh * 0.62) + '" width="' + f(bw * 0.1) + '" height="' + f(bh * 0.38) + '" fill="#111"/>';
+    out += '<line x1="' + f(x) + '" y1="' + f(by + bh) + '" x2="' + f(x + w) + '" y2="' + f(by + bh) + '" stroke="#111" stroke-width="3"/>';
+    for (var t = 0; t < 2; t++) {
+      var tx = t ? x + w * 0.93 : x + w * 0.05, ty = by + bh;
+      out += '<rect x="' + f(tx - 4) + '" y="' + f(ty - h * 0.14) + '" width="8" height="' + f(h * 0.14) + '" fill="#111"/>';
+      out += '<circle cx="' + f(tx) + '" cy="' + f(ty - h * 0.2) + '" r="' + f(h * 0.1) + '" fill="url(#tone)" stroke="#111" stroke-width="2.5"/>';
+    }
+    return out;
+  }
+
+  var LINES = [["HUH?!"], ["WAIT", "FOR ME!"], ["..."], ["THIS IS", "IT."], ["NO WAY!"], ["LET'S GO!"], ["TOO SLOW!"], ["HMM..."], ["READY?"], ["BEHIND", "YOU!"], ["I KNEW", "IT!"], ["DON'T", "LOOK!"]];
+  var CAPTIONS = ["AFTER SCHOOL...", "THE NEXT DAY.", "MEANWHILE...", "THAT NIGHT.", "SPRING."];
+  // Panels as [from the edge reading starts at, top, width, height] in
+  // percent, listed in reading order: drawn mirrored for left-to-right.
+  var LAYOUTS = [
+    [[0, 0, 100, 30, "establish"], [0, 32, 52, 34, "talk"], [54, 32, 46, 34, "eyes"], [0, 68, 100, 32, "focus"]],
+    [[0, 0, 58, 45, "focus"], [60, 0, 40, 45, "talk"], [0, 47, 100, 22, "action"], [0, 71, 42, 29, "eyes"], [44, 71, 56, 29, "duo"]],
+    [[0, 0, 40, 64, "talk"], [42, 0, 58, 31, "establish"], [42, 33, 58, 31, "duo"], [0, 66, 100, 34, "action"]],
+    [[0, 0, 100, 24, "duo"], [0, 26, 62, 48, "focus"], [64, 26, 36, 48, "talk"], [0, 76, 100, 24, "establish"]],
+  ];
+  var WEBTOON = [[0, 0, 100, 31, "establish"], [0, 34, 100, 36, "duo"], [0, 73, 100, 27, "focus"]];
+
+  function panelArt(x, y, w, h, kind, seed, rtl) {
+    var out = "", line = LINES[Math.floor(rnd(seed) * LINES.length)];
+    var start = function (bw) { return rtl ? x + w - bw - 14 : x + 14; };
+    var r = Math.min(w * 0.22, h * 0.24);
+    if (kind === "establish") {
+      out += school(x, y, w, h, seed);
+      var cap = CAPTIONS[Math.floor(rnd(seed + 1) * CAPTIONS.length)];
+      out += caption(rtl ? x + w - cap.length * 16.1 - 50 : x + 14, y + 14, cap);
+    } else if (kind === "focus") {
+      var fcx = x + w * 0.5, fcy = y + h * 0.48;
+      out += focusLines(x, y, w, h, fcx, fcy, seed);
+      out += person(fcx, fcy - r * 0.2, r * 1.05, { mood: 1, hair: Math.floor(rnd(seed + 2) * 3), facing: rtl ? -1 : 1 });
+      out += sfx(rtl ? x + w * 0.2 : x + w * 0.8, y + h * 0.3, rnd(seed + 4) > 0.5 ? "BAM!" : "DON!", Math.min(w * 0.13, 64), rtl ? -10 : 10);
+      out += bubble(start(Math.min(w * 0.45, 260)), y + 12, line, rtl ? x + w * 0.62 : x + w * 0.38, fcy - r * 0.6, 32);
+    } else if (kind === "talk") {
+      out += '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="url(#dots)"/>';
+      out += person(x + w * 0.5, y + h * 0.52, Math.min(w * 0.26, h * 0.2), { mood: Math.floor(rnd(seed + 5) * 4), hair: Math.floor(rnd(seed + 6) * 3), facing: rtl ? 1 : -1, sweat: rnd(seed + 8) > 0.6 });
+      out += bubble(start(Math.min(w * 0.7, 250)), y + 12, line, x + w * 0.5, y + h * 0.32, 30);
+    } else if (kind === "duo") {
+      out += '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="url(#tone)"/>';
+      var rr = Math.min(w * 0.13, h * 0.2);
+      out += person(x + w * 0.28, y + h * 0.48, rr, { mood: 3, hair: 1, facing: 1 });
+      out += person(x + w * 0.72, y + h * 0.5, rr, { mood: 2, hair: 0, facing: -1 });
+      var second = LINES[Math.floor(rnd(seed + 9) * LINES.length)];
+      // The speaker on the reading side talks first.
+      out += bubble(rtl ? x + w * 0.6 : x + 10, y + 8, line, rtl ? x + w * 0.72 : x + w * 0.28, y + h * 0.3, 26);
+      out += bubble(rtl ? x + 10 : x + w * 0.6, y + h * 0.08 + 40, second, rtl ? x + w * 0.28 : x + w * 0.72, y + h * 0.3, 26);
+    } else if (kind === "eyes") {
+      out += '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="url(#tone)"/>';
+      var big = w * 0.42;
+      out += person(x + w * 0.5, y + h * 0.5 - big * 0.18, big, { mood: rnd(seed) > 0.5 ? 0 : 2, hair: 1, facing: rtl ? -1 : 1, sweat: true });
+      out += sfx(rtl ? x + w * 0.85 : x + w * 0.15, y + h * 0.9, "!!", Math.min(w * 0.2, 60), 0);
+    } else { // action
+      out += speedLines(x, y, w, h, seed, rtl ? 1 : -1);
+      out += person(x + w * (rtl ? 0.35 : 0.65), y + h * 0.42, Math.min(w * 0.11, h * 0.24), { mood: 1, hair: 2, facing: rtl ? -1 : 1 });
+      out += sfx(rtl ? x + w * 0.75 : x + w * 0.25, y + h * 0.62, "WHOOSH", Math.min(w * 0.1, 58), rtl ? 6 : -6);
+    }
+    return out;
+  }
+
+  function pageSvg() {
+    var W = 1072, H = 1408, M = 54, rtl = s.viewer === "rtl", webtoon = s.viewer === "vertical" || s.viewer === "scroll";
+    var layout = webtoon ? WEBTOON : LAYOUTS[(s.ch * 3 + s.page) % LAYOUTS.length];
+    var out = '<svg class="page-svg" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="' + TITLE + ", " + name(s.ch) + ", page " + s.page + ' (drawn for this demo)">' +
+      '<defs><pattern id="tone" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="9" height="9" fill="#fff"/><rect width="2.4" height="9" fill="#a8a8a8"/></pattern>' +
+      '<pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(30)"><rect width="10" height="10" fill="#fff"/><circle cx="5" cy="5" r="2.2" fill="#9c9c9c"/></pattern></defs>' +
+      '<rect width="' + W + '" height="' + H + '" fill="#fff"/>';
+    var iw = W - 2 * M, ih = H - 2 * M - 10, gut = 14;
+    layout.forEach(function (b, n) {
+      var bxp = rtl ? 100 - b[0] - b[2] : b[0];
+      var x = M + iw * bxp / 100, y = M + ih * b[1] / 100, w = iw * b[2] / 100 - gut, h = ih * b[3] / 100 - gut;
+      if (bxp > 0) x += gut / 2;
+      var id = "c" + s.ch + "p" + s.page + "n" + n;
+      out += '<clipPath id="' + id + '"><rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '"/></clipPath>';
+      out += '<g clip-path="url(#' + id + ')"><rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="#fff"/>' + panelArt(x, y, w, h, b[4], s.ch * 31 + s.page * 7 + n * 13, rtl) + "</g>";
+      out += '<rect x="' + f(x) + '" y="' + f(y) + '" width="' + f(w) + '" height="' + f(h) + '" fill="none" stroke="#111" stroke-width="5"/>';
+    });
+    // The printed page number, as on a real manga page
+    out += '<text x="' + (rtl ? M + 10 : W - M - 10) + '" y="' + (H - M + 30) + '" text-anchor="' + (rtl ? "start" : "end") + '" font-family="Noto Sans,Arial,sans-serif" font-size="24" fill="#111">' + (s.ch * 20 + s.page) + "</text>";
+    return out + "</svg>";
+  }
+  function coverSvg(w, h) {
+    return '<svg class="cover" width="' + w + '" height="' + h + '" viewBox="0 0 130 190" aria-hidden="true"><defs><pattern id="ctone" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#fff"/><rect width="2" height="8" fill="#9a9a9a"/></pattern></defs>' +
+      '<rect width="130" height="190" fill="url(#ctone)"/><g transform="translate(65 78) scale(.62) translate(-65 -78)">' + person(65, 70, 34, { mood: 3, hair: 1 }).replace(/url\(#tone\)/g, "url(#ctone)") + "</g>" +
+      '<rect x="0" y="150" width="130" height="40" fill="#111"/><text x="65" y="168" text-anchor="middle" font-size="16" font-weight="800" fill="#fff" font-family="Noto Sans,Arial">SAMPLE</text><text x="65" y="183" text-anchor="middle" font-size="11" fill="#fff" font-family="Noto Sans,Arial">MANGA</text></svg>';
+  }
+
+  // ---- Screens ---------------------------------------------------------------
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  var WIFI = '<svg viewBox="0 0 24 24" style="width:calc(28 * var(--u));height:calc(28 * var(--u));vertical-align:middle" aria-hidden="true"><path d="M12 20l3-3.6a4.8 4.8 0 0 0-6 0zM5 12.6a10.6 10.6 0 0 1 14 0l-2 2.4a7.4 7.4 0 0 0-10 0zM1.5 8.4a16 16 0 0 1 21 0l-2 2.4a12.8 12.8 0 0 0-17 0z" fill="#111"/></svg>';
+  function battery(h) { return '<svg viewBox="0 0 12 22" style="width:calc(' + (h * 0.55) + ' * var(--u));height:calc(' + h + ' * var(--u));vertical-align:middle" aria-hidden="true"><rect x="3.5" y="0" width="5" height="3" fill="#111"/><rect x="0" y="2.5" width="12" height="19.5" rx="2" fill="#111"/></svg>'; }
+  var BELL = '<svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 2.5a1.6 1.6 0 0 0-1.6 1.6v.7A6.4 6.4 0 0 0 5.6 11v4.6L3.8 18v1h16.4v-1l-1.8-2.4V11a6.4 6.4 0 0 0-4.8-6.2v-.7A1.6 1.6 0 0 0 12 2.5zM9.6 20.2a2.4 2.4 0 0 0 4.8 0z" fill="#111"/></svg>';
+  function statusStrip() { return '<div class="status"><span>5:59</span><span>' + WIFI + '&nbsp; ' + battery(28) + ' 100%</span></div>'; }
+
+  function barHtml() {
+    var end = s.bar === "end", has = end ? s.ch < LAST_CHAPTER : s.ch > 1;
+    var target = end ? (has ? name(s.ch + 1) : "No next chapter yet") : (has ? name(s.ch - 1) : "This is the first chapter");
+    var fwdLeft = forwardOnLeft(), primaryLeft = end ? fwdLeft : !fwdLeft, label, action;
+    if (end) { label = has ? "NEXT CHAPTER" : "FINISH"; action = "next"; }
+    else { label = has ? "PREVIOUS CHAPTER" : "HOME"; action = has ? "prev" : "home"; }
+    if (has) label = primaryLeft ? "\u2039 " + label : label + " \u203A";
+    var main = '<button type="button" class="m-btn dark" data-act="' + action + '">' + label + "</button>";
+    var list = '<button type="button" class="m-btn" data-act="list">CHAPTERS</button>';
+    return '<div class="bar"><div class="rule-thick"></div><div class="in"><div class="line"><b>' + (end ? "FINISHED" : "START OF") + "</b>&nbsp; " + name(s.ch) + "</div>" +
+      '<div class="line' + (has ? "" : " muted") + '"><b>' + (end ? "NEXT" : "PREVIOUS") + "</b>&nbsp; " + target + "</div>" +
+      '<div class="btns">' + (primaryLeft ? main + list : list + main) + "</div></div></div>";
+  }
+  // KOReader's bottom menu: its reading settings, the panel tabs, and
+  // rakuyomi's row of buttons under them.
+  var CFG_TABS = ["rotation", "crop", "pagefit", "pageview", "textsize", "contrast", "settings"];
+  function toggle(name, options, on, attr) {
+    return '<div class="ko-opt"><div class="name">' + name + '</div><div class="toggle">' + options.map(function (o, i) {
+      return '<button type="button"' + (i === on ? ' class="on"' : "") + (attr ? " " + attr(i) : "") + ">" + o + "</button>";
+    }).join("") + "</div></div>";
+  }
+  function dots(name, n, filled, disabled) {
+    var d = ""; for (var i = 0; i < n; i++) d += "<i" + (i < filled ? ' class="f"' : "") + "></i>";
+    return '<div class="ko-opt' + (disabled ? " disabled" : "") + '"><div class="name">' + name + '</div><div class="progress-dots">' + d + "</div></div>";
+  }
+  function cfgPanel() {
+    var t = CFG_TABS[s.cfgTab], scrollMode = s.viewer === "vertical" || s.viewer === "scroll";
+    if (t === "pageview") {
+      var order = ["auto", "rtl", "ltr", "vertical", "scroll"];
+      return toggle("View Mode", ["page", "continuous"], scrollMode ? 1 : 0) +
+        toggle("View Mode", ["Default", "RTL", "LTR", "Vertical", "Scroll"], order.indexOf(s.viewer), function (i) { return i ? 'data-viewer="' + order[i] + '"' : ""; }) +
+        dots("Page Gap", 7, 4, !scrollMode);
+    }
+    if (t === "crop") return toggle("Page Crop", ["none", "auto", "semi-auto", "manual"], 1) + dots("Margin", 6, 0);
+    if (t === "pagefit") return toggle("Fit", ["full", "width", "height"], 0) + toggle("Zoom to", ["page", "content", "columns"], 0);
+    if (t === "contrast") return dots("Contrast", 7, 3) + toggle("Dithering", ["off", "on"], 1);
+    if (t === "settings") return toggle("Invert Document", ["off", "on"], 0) + toggle("Writing Direction", ["LTR", "RTL", "TBRTL"], 0);
+    if (t === "textsize") return toggle("Reflow", ["off", "on"], 0);
+    return toggle("Rotation", ["0°", "90°", "180°", "270°"], 0);
+  }
+  function toolbarHtml() {
+    var fwdLeft = forwardOnLeft();
+    var next = '<button type="button" class="m-btn dark" data-act="tb-next">' + (fwdLeft ? "\u2039 NEXT" : "NEXT \u203A") + "</button>";
+    var prev = '<button type="button" class="m-btn" data-act="tb-prev">' + (fwdLeft ? "PREV \u203A" : "\u2039 PREV") + "</button>";
+    var tabs = CFG_TABS.map(function (tname, i) {
+      return '<button type="button" data-cfg="' + i + '"' + (i === s.cfgTab ? ' class="on"' : "") + ' aria-label="' + tname + ' settings"><span>' + icon("appbar-" + tname) + "</span></button>";
+    }).join("");
+    return '<div class="ko-config"><div class="ko-opts">' + cfgPanel() + '</div><div class="ko-cfgtabs">' + tabs + "</div>" +
+      '<div class="raku-row">' +
+      '<button type="button" class="m-btn" data-act="home">HOME</button>' +
+      '<button type="button" class="m-btn thin" data-act="dir" aria-label="Reading direction: ' + VIEWERS[s.viewer][1] + '">' + VIEWERS[s.viewer][0] + "</button>" +
+      (fwdLeft ? next : prev) +
+      '<button type="button" class="m-btn thin name" data-act="list">\u2630&nbsp; ' + name(s.ch) + "</button>" +
+      (fwdLeft ? prev : next) + "</div></div>";
+  }
+  // KOReader's top menu, on its last (☰) tab, as in the reader.
+  function koMenuHtml() {
+    var tabs = ["navigation", "typeset", "settings", "tools", "search", "filebrowser"].map(function (n) { return "<span>" + icon("appbar-" + n) + "</span>"; }).join("");
+    var item = function (t, act) { return '<button type="button" class="ko-item"' + (act ? ' data-act="' + act + '"' : ' data-act="ko-noop"') + ">" + t + "</button>"; };
+    return '<div class="ko-top" role="dialog" aria-label="KOReader menu"><div class="ko-tabs"><div class="group">' + tabs + '</div><div class="sel"><span>' + icon("appbar-menu") + "</span></div></div>" +
+      '<div class="ko-items">' + item("History") + item("Open previous document") + '<div class="ko-sep"></div>' + item("Favorites") + item("Collections") + '<div class="ko-sep"></div>' +
+      item("Book status") + item("Book information") + '<div class="ko-sep"></div>' + item("Help \u25B8") + '<div class="ko-sep"></div>' + item("Exit") + item("Back to chapter list", "to-chapters") + "</div>" +
+      '<div class="ko-foot"><span class="chev">' + icon("chevron-up") + "</span><span>22:00 &nbsp;" + battery(30) + " 91%</span></div></div>";
+  }
+  function dialogHtml() {
+    var order = ["rtl", "ltr", "vertical", "scroll"], out = '<div class="dim" data-act="close-dialog"><div class="dialog" role="dialog" aria-modal="true" aria-label="Reading direction"><h3>Reading direction</h3>';
+    order.forEach(function (v) {
+      out += '<button type="button" data-viewer="' + v + '">' + (v === s.viewer ? "\u2713&nbsp; " : "") + VIEWERS[v][1] + "</button>";
+    });
+    return out + "</div></div>";
+  }
+  function readerHtml() {
+    var fwdLeft = forwardOnLeft(), pages = pagesOf(s.ch);
+    var fwdX = fwdLeft ? "0" : "25%", backX = fwdLeft ? "75%" : "0";
+    var out = '<div class="page-area">' + pageSvg() + "</div>" +
+      '<div class="ko-footer"><div class="ko-progress"><i style="width:' + Math.round(100 * s.page / pages) + '%"></i></div><span>' + s.page + " / " + pages + "</span><span>" + battery(24) + " 91%</span></div>" +
+      '<button type="button" class="zone komenu" data-tap="komenu" aria-label="KOReader menu (the top of the screen)"></button>' +
+      '<button type="button" class="zone page" style="left:' + fwdX + ';width:75%" data-tap="fwd" aria-label="Next page (the wide ' + (fwdLeft ? "left" : "right") + ' part of the page)"></button>' +
+      '<button type="button" class="zone page" style="left:' + backX + ';width:25%" data-tap="back" aria-label="Previous page (the narrow ' + (fwdLeft ? "right" : "left") + ' strip)"></button>' +
+      '<button type="button" class="zone menu" data-tap="menu" aria-label="Reading menu (the bottom of the screen)"></button>';
+    if (s.zones) out += '<div class="zone-hint"><div class="fwd-zone" style="left:' + fwdX + '"><span>' + (fwdLeft ? "\u2039 NEXT" : "NEXT \u203A") + '</span></div><div class="back-zone" style="left:' + backX + '"><span>' + (fwdLeft ? "BACK \u203A" : "\u2039 BACK") + '</span></div><div class="top-zone"><span>KOREADER MENU</span></div><div class="menu-zone"><span>READING MENU</span></div></div>';
+    if (s.toolbar) out += toolbarHtml(); else if (s.bar) out += barHtml();
+    if (s.komenu) out += koMenuHtml();
+    if (s.dialog) out += dialogHtml();
+    return out;
+  }
+  function pagerHtml(label) {
+    return '<div class="pager"><span class="m-btn faded">\u00AB</span><span class="m-btn faded">\u2039</span><span class="lbl">' + label + '</span><span class="m-btn faded">\u203A</span><span class="m-btn faded">\u00BB</span></div>';
+  }
+  function chapterRows(currentTag) {
+    var out = "";
+    for (var c = LAST_CHAPTER; c >= LAST_CHAPTER - 5; c--) {
+      var tag = c === s.ch ? '<span class="tag">' + currentTag + "</span>" : s.read[c] ? '<span class="tag soft">READ</span>' : "";
+      var meta = s.read[c] ? "read \u00B7 downloaded \u00B7 Sample Scans" : (c > s.ch ? "2026-12-0" + (c - 8) + " \u00B7 not downloaded \u00B7 Sample Scans" : "downloaded \u00B7 Sample Scans");
+      out += '<button type="button" class="row" data-ch="' + c + '"><span class="t"><b>' + name(c) + "</b><small>" + meta + "</small></span>" + tag + "</button>";
+    }
+    return out;
+  }
+  // The chapter picker over the page (ChapterListPopup).
+  function listHtml() {
+    return '<div class="full">' + statusStrip() + '<div class="titlebar"><button type="button" class="m-btn sq" data-act="close-list" aria-label="Back to the page">' + icon("chevron-up").replace('class="ico"', 'class="ico" style="transform:rotate(-90deg)"') + '</button><span class="label">Chapters</span><span class="m-btn sq">' + icon("appbar-search") + '</span></div><div class="rule-thick"></div>' +
+      '<div class="rows">' + chapterRows("READING") + "</div>" + pagerHtml("PAGE 1 OF 3") + "</div>";
+  }
+  // The manga's chapter page (ChapterListing).
+  function mangaPageHtml() {
+    var unread = 0; for (var c = 1; c <= LAST_CHAPTER; c++) if (!s.read[c]) unread++;
+    return '<div class="full">' + statusStrip() + '<div class="titlebar"><button type="button" class="m-btn sq" data-act="home" aria-label="Back to the home screen">' + icon("chevron-up").replace('class="ico"', 'class="ico" style="transform:rotate(-90deg)"') + '</button><span class="label">' + TITLE + '</span><span class="m-btn" style="height:calc(88 * var(--u));width:calc(150 * var(--u));font-size:calc(26 * var(--u))">FILTER</span><span class="m-btn dark sq">' + icon("appbar-menu") + '</span></div><div class="rule-thick"></div>' +
+      '<div class="minfo">' + coverSvg("22%", "auto").replace('width="22%" height="auto"', 'style="width:calc(132 * var(--u));height:calc(190 * var(--u))"') + '<div class="t"><b>' + TITLE + "</b><small>" + SOURCE + "</small><small>" + LAST_CHAPTER + " chapters \u00B7 " + (LAST_CHAPTER - unread) + " read</small>" +
+      '<div class="chips"><button type="button" class="m-btn dark" data-act="resume">RESUME ' + name(s.ch).toUpperCase() + '</button><span class="m-btn">DOWNLOAD UNREAD</span><span class="m-btn">STATUS</span><span class="m-btn">CATEGORY</span></div></div></div>' +
+      '<div class="rows">' + chapterRows("RESUME") + "</div>" + pagerHtml("PAGE 1 OF 3") + "</div>";
+  }
+  function homeHtml() {
+    var unread = 0; for (var c = 1; c <= LAST_CHAPTER; c++) if (!s.read[c]) unread++;
+    var cov = function (w, h) { return coverSvg(0, 0).replace('width="0" height="0"', 'style="width:calc(' + w + ' * var(--u));height:calc(' + h + ' * var(--u))"'); };
+    return '<div class="full">' + statusStrip() + '<div class="titlebar"><span class="label big">RAKUYOMI</span><span class="m-btn sq">' + BELL + '</span><span class="m-btn sq">' + icon("appbar-search") + '</span><span class="m-btn dark sq">' + icon("appbar-menu") + '</span><span class="m-btn sq" style="font-size:calc(46 * var(--u));font-weight:400">\u2715</span></div><div class="rule-thick"></div>' +
+      '<div class="section-label">CONTINUE READING</div><button type="button" class="continue" data-act="resume">' + cov(130, 190) + '<span class="t"><b>' + TITLE + "</b><small>" + SOURCE + " \u00B7 read just now</small><small>Tap to pick up where you left off</small></span><span class=\"go\">\u203A</span></button>" +
+      '<div class="htabs"><span class="on">READING</span><span>PLAN TO READ</span><span>DONE</span><span>CATEGORIES</span></div>' +
+      '<div class="rows"><button type="button" class="row" data-act="open-manga">' + cov(78, 112) + '<span class="t"><b>' + TITLE + "</b><small>\u2605\u2605\u2605\u2605\u2605 \u00B7 " + SOURCE + " \u00B7 " + VIEWERS[s.viewer][0] + '</small></span><span class="tag">' + unread + " UNREAD</span></button></div>" +
+      pagerHtml("PAGE 1 OF 1") + "</div>";
+  }
+  function render() {
+    // Redrawing replaces the buttons: keep keyboard focus where it was.
+    var active = document.activeElement, keep = null;
+    if (active && screen.contains(active)) {
+      keep = active.dataset.tap ? '[data-tap="' + active.dataset.tap + '"]' : active.dataset.act ? '[data-act="' + active.dataset.act + '"]' : "screen";
+    }
+    screen.innerHTML = s.screen === "home" ? homeHtml() : s.screen === "list" ? listHtml() : s.screen === "mangapage" ? mangaPageHtml() : readerHtml();
+    if (s.dialog) {
+      var first = screen.querySelector(".dialog button");
+      if (first) first.focus();
+    } else if (keep) {
+      var again = keep === "screen" ? null : screen.querySelector(keep);
+      (again || screen).focus();
+    }
+    logEl.textContent = s.msg;
+    document.querySelectorAll("#dir-seg button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.viewer === s.viewer)); });
+    document.getElementById("zones-btn").setAttribute("aria-pressed", String(s.zones));
+  }
+
+  // ---- Events ----------------------------------------------------------------
+  screen.addEventListener("click", function (e) {
+    var t = e.target.closest("button");
+    if (!t && e.target.dataset && e.target.dataset.act === "close-dialog") t = e.target;
+    if (!t) return;
+    if (t.dataset.tap) {
+      if (t.dataset.tap === "komenu") {
+        if (s.dialog || s.toolbar) { s.dialog = false; s.toolbar = false; render(); return; }
+        s.komenu = !s.komenu; say(s.komenu ? "KOReader's menu." : "");
+        render(); return;
+      }
+      if (t.dataset.tap === "menu") {
+        s.komenu = false;
+        if (s.dialog) { s.dialog = false; render(); return; }
+        s.toolbar = !s.toolbar; say(s.toolbar ? "Reading menu." : "");
+        render(); return;
+      }
+      tap(t.dataset.tap === "fwd"); return;
+    }
+    if (t.dataset.cfg) { s.cfgTab = Number(t.dataset.cfg); render(); return; }
+    if (t.dataset.viewer) { setViewer(t.dataset.viewer); return; }
+    if (t.dataset.ch) {
+      var c = Number(t.dataset.ch);
+      s.ch = c; s.page = 1; s.bar = null; s.screen = "reader";
+      say(name(c) + "."); render(); return;
+    }
+    switch (t.dataset.act) {
+      case "next": nextChapter(true); break;
+      case "prev": prevChapter(true); break;
+      case "tb-next":
+        var done = s.page === pagesOf(s.ch);
+        nextChapter(done); break;
+      case "tb-prev": prevChapter(false); break;
+      case "home": goHome(); return;
+      case "list": openList(); return;
+      case "dir": s.toolbar = false; s.dialog = true; say("Pick a direction."); break;
+      case "close-list": s.screen = "reader"; say(""); break;
+      case "close-dialog": s.dialog = false; break;
+      case "ko-noop": say("Not part of the demo."); break;
+      case "to-chapters": s.komenu = false; s.toolbar = false; s.bar = null; s.screen = "mangapage"; say("Chapter list."); break;
+      case "open-manga": s.screen = "mangapage"; say("Chapter list."); break;
+      case "resume": s.screen = "reader"; say(name(s.ch) + "."); break;
+    }
+    render();
+  });
+  document.getElementById("dir-seg").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (b) setViewer(b.dataset.viewer);
+  });
+  document.getElementById("zones-btn").addEventListener("click", function () { s.zones = !s.zones; render(); });
+  document.getElementById("reset-btn").addEventListener("click", function () { s = fresh(); render(); });
+  // Arrow keys stand in for page-turn buttons: they go by screen side.
+  screen.tabIndex = 0;
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "Escape") {
+      if (s.dialog) s.dialog = false; else if (s.komenu) s.komenu = false; else if (s.toolbar) s.toolbar = false;
+      else if (s.screen === "list") s.screen = "reader"; else return;
+      say(""); render(); e.preventDefault(); return;
+    }
+    if (s.screen !== "reader") return;
+    if (e.key === "ArrowLeft") { tapSide("left"); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { tapSide("right"); e.preventDefault(); }
+    else if (e.key === "m" || e.key === "M") { s.toolbar = !s.toolbar; say(s.toolbar ? "Reading menu." : ""); render(); }
+  });
+
+  render();
+
+  // Embedded in the install guide: tell it the height to use.
+  if (document.body.classList.contains("embedded") && window.parent !== window && window.ResizeObserver) {
+    new ResizeObserver(function () {
+      window.parent.postMessage({ rakuyomiDemoHeight: Math.ceil(document.querySelector("main").getBoundingClientRect().height) }, "*");
+    }).observe(document.body);
+  }
+})();
+</script>
+</body>
+</html>

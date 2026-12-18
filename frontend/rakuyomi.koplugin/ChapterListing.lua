@@ -1083,7 +1083,8 @@ end
 function ChapterListing:preloadChapters(chapter)
   local current_chapter_id = chapter.id
   for _ = 1, self.preload_count do
-    local preloadChapter = findNextChapter(self.chapters, chapter)
+    -- The chapters the reader will open next, so they are ready.
+    local preloadChapter = self:findNeighbour(findNextChapter, chapter)
     if preloadChapter == nil then
       logger.info("No more chapters to preload.")
       break
@@ -1143,17 +1144,59 @@ function ChapterListing:prunePreloadJobs()
   end
 end
 
+--- The chapter next to `chapter` (`find` is findNextChapter or
+--- findPreviousChapter), keeping to the scanlation group the list is
+--- filtered on, as the chapter picker does; all chapters when the filtered
+--- ones have none.
+--- @param find fun(chapters: Chapter[], chapter: Chapter): Chapter|nil
+--- @param chapter Chapter
+--- @return Chapter|nil
+function ChapterListing:findNeighbour(find, chapter)
+  if self.selected_scanlator then
+    local found = find(self:shownChapters(), chapter)
+    if found then
+      return found
+    end
+  end
+  return find(self.chapters, chapter)
+end
+
+--- The chapters in the order and with the filters this list shows them,
+--- or every chapter when the list has not been drawn.
+--- @return Chapter[]
+function ChapterListing:displayedChapters()
+  local shown = {}
+  for __, item in ipairs(self.item_table or {}) do
+    if item.chapter then
+      table.insert(shown, item.chapter)
+    end
+  end
+  if #shown == 0 then
+    return self.chapters
+  end
+  return shown
+end
+
 --- @private
 --- @param chapter Chapter
 --- @param download_job DownloadChapter|nil
 --- @param on_opened nil|fun(on_return_callback)
-function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
+--- @param open_at_end boolean|nil open on the chapter's last page (going back from the next one)
+function ChapterListing:openChapterOnReader(chapter, download_job, on_opened, open_at_end)
   self:downloadChapter(chapter, download_job, function(manga_path)
     -- "Manga I'm reading" on the sleep screen follows the manga you read.
     require("SleepScreen").apply(self.manga)
     local onReturnCallback = function()
-      self:updateItems()
       self:prunePreloadJobs()
+      self:updateItems()
+      -- Show the page holding the chapter last read. Each chapter opened
+      -- gets its own callback, so `chapter` is the last one, not the first.
+      for i, item in ipairs(self.item_table or {}) do
+        if item.chapter and item.chapter.id == chapter.id then
+          self:switchItemTable(nil, nil, i)
+          break
+        end
+      end
 
       UIManager:show(self)
     end
@@ -1194,7 +1237,7 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
       self:updateChapterList()
       self:prunePreloadJobs()
 
-      local nextChapter = findNextChapter(self.chapters, chapter)
+      local nextChapter = self:findNeighbour(findNextChapter, chapter)
       local nextChapterDownloadJob = nextChapter and self.preload_jobs[nextChapter.id] or nil
 
       if nextChapter ~= nil and nextChapter.locked then
@@ -1216,8 +1259,9 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
       end
     end
 
-    local onBeginningOfBookCallback = function()
-      local prevChapter = findPreviousChapter(self.chapters, chapter)
+    ---@param at_end boolean|nil open the previous chapter on its last page
+    local onBeginningOfBookCallback = function(at_end)
+      local prevChapter = self:findNeighbour(findPreviousChapter, chapter)
 
       if prevChapter ~= nil and prevChapter.locked then
         UIManager:show(InfoMessage:new {
@@ -1229,7 +1273,7 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
       if prevChapter ~= nil then
         logger.info("opening previous chapter", prevChapter)
         local prevChapterDownloadJob = self.preload_jobs[prevChapter.id] or nil
-        self:openChapterOnReader(prevChapter, prevChapterDownloadJob)
+        self:openChapterOnReader(prevChapter, prevChapterDownloadJob, nil, at_end)
         return true
       end
 
@@ -1250,7 +1294,8 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
       on_end_of_book_callback = onEndOfBookCallback,
       on_beginning_of_book_callback = onBeginningOfBookCallback,
       chapter = chapter,
-      chapters = self.chapters,
+      -- The chapter picker lists them as this list does: sorted and filtered.
+      chapters = self:displayedChapters(),
       viewer = self.manga.viewer,
       state_viewer = self.manga.state_viewer,
       on_rtl_changed = function(viewer)
@@ -1268,6 +1313,15 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
         end)
       end,
       on_return_callback = onReturnCallback,
+      next_chapter = self:findNeighbour(findNextChapter, chapter),
+      previous_chapter = self:findNeighbour(findPreviousChapter, chapter),
+      open_at_end = open_at_end,
+      -- HOME: tidy up as returning here would, then open rakuyomi's home on
+      -- this manga rather than coming back to this list.
+      on_home_callback = function()
+        self:prunePreloadJobs()
+        require("MangaHome").goHome({ id = self.manga.id, source_id = self.manga.source.id })
+      end,
     })
 
     if self.preload_count > 0 then
@@ -1281,6 +1335,22 @@ function ChapterListing:openChapterOnReader(chapter, download_job, on_opened)
     if on_opened then
       on_opened(onReturnCallback)
     end
+  end)
+end
+
+--- Asks how this manga's pages go and keeps the answer, as the reader's
+--- own direction button does.
+function ChapterListing:chooseReadingDirection()
+  local current = MangaViewer[self.manga.viewer] or MangaViewer.DefaultViewer
+  require("ReadingDirectionDialog").show(current, function(viewer)
+    self.manga.viewer = Backend.MangaViewerName[viewer]
+    self.manga.state_viewer = true
+    Trapper:wrap(function()
+      local response = Backend.setViewer(self.manga.source.id, self.manga.id, viewer)
+      if response.type == 'ERROR' then
+        ErrorDialog:show(response.message)
+      end
+    end)
   end)
 end
 
@@ -1321,10 +1391,22 @@ function ChapterListing:openMenu()
                 self:fetchAndShow(self.manga, self.on_return_callback, true)
               end)
             end
-            if MangaInfoWidget:fetchAndShow(self.manga, onReturnCallback) then
+            if MangaInfoWidget:fetchAndShow(self.manga, onReturnCallback, true) then
               UIManager:close(self)
             end
           end)
+        end
+      }
+    },
+    {
+      {
+        -- How pages go for this manga, also changeable while reading.
+        text = Icons.FA_BOOK .. " " .. _("Reading direction") .. ": "
+            .. require("ReadingDirectionDialog").shortLabel(MangaViewer[self.manga.viewer]),
+        callback = function()
+          UIManager:close(dialog)
+
+          self:chooseReadingDirection()
         end
       }
     },
@@ -1372,7 +1454,8 @@ function ChapterListing:openMenu()
         end
       },
       {
-        text = Icons.ANGLES_RIGHT .. " " .. _("Next Chapter"),
+        -- Not the reader's NEXT: the chapter after the last one read.
+        text = Icons.ANGLES_RIGHT .. " " .. _("Next after last read"),
         callback = function()
           UIManager:close(dialog)
 
@@ -1469,8 +1552,10 @@ end
 function ChapterListing:readContinue(nextChapter)
   local chapter_to_open = findLastRead(self.chapters)
 
-  if nextChapter and chapter_to_open ~= nil then
-    chapter_to_open = findNextChapter(self.chapters, chapter_to_open)
+  -- The chapter after the last one read: with nothing read yet, the first
+  -- chapter itself (findLastRead gives the first one then).
+  if nextChapter and chapter_to_open ~= nil and (chapter_to_open.read or chapter_to_open.last_read ~= nil) then
+    chapter_to_open = self:findNeighbour(findNextChapter, chapter_to_open)
   end
 
   if chapter_to_open ~= nil and chapter_to_open.locked then
@@ -1487,7 +1572,9 @@ function ChapterListing:readContinue(nextChapter)
   else
     local confirm_dialog
     confirm_dialog = ConfirmBox:new {
-      text = _(nextChapter and "Next" or "Resume") .. " " .. _("reading with") .. ":\n" .. getChapterDisplayName(chapter_to_open) .. "?",
+      -- Whole sentences, so they can be translated.
+      text = (nextChapter and _("Read the chapter after the last one you read?") or _("Resume where you left off?"))
+          .. "\n" .. getChapterDisplayName(chapter_to_open),
       ok_text = _("Read"),
       cancel_text = _("Cancel"),
       ok_callback = function()

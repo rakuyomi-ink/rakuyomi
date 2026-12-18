@@ -316,7 +316,7 @@ Settings.setting_value_definitions = {
     'rakuyomi_hide_btn_prev',
     {
       type = 'boolean',
-      title = _('Show button previous chapter in toolbar reader'),
+      title = _('Previous chapter button in the reader menu (when the rakuyomi toolbar is off)'),
       default = true,
       is_local = true,
     }
@@ -325,7 +325,7 @@ Settings.setting_value_definitions = {
     'rakuyomi_show_btn_next',
     {
       type = 'boolean',
-      title = _('Show button next chapter in toolbar reader'),
+      title = _('Next chapter button in the reader menu (when the rakuyomi toolbar is off)'),
       default = true,
       is_local = true,
     }

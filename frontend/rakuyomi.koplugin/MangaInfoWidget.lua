@@ -63,6 +63,7 @@ end
 --- @field manga MManga|nil
 --- @field per_read number|nil
 --- @field on_return_callback fun()|nil
+--- @field from_chapter_list boolean|nil opened from the manga's own chapter list
 local MangaInfoWidget = FocusManager:extend {
   padding = Size.padding.fullscreen,
   raw_manga = nil,
@@ -111,8 +112,14 @@ function MangaInfoWidget:init()
   self.dithered = true
 end
 
---- Opens this manga's chapter list, as the old ☰ button did.
+--- Opens this manga's chapter list, as the old ☰ button did. Opened from
+--- that list, it goes back to it instead of opening another one, so Back
+--- never walks through the same screens twice.
 function MangaInfoWidget:openChapters()
+  if self.from_chapter_list then
+    self:onClose()
+    return
+  end
   local raw_manga = self.raw_manga
   local on_return_callback = self.on_return_callback
   local ChapterListing = require("ChapterListing")
@@ -354,17 +361,16 @@ function MangaInfoWidget:getNSFW(manga)
 end
 
 function MangaInfoWidget:onSwipe(__, ges_ev)
-  if ges_ev.direction == "south" then
-    -- Allow easier closing with swipe down
-    self:onClose()
-  elseif ges_ev.direction == "west" or ges_ev.direction == "north" then
+  local direction = require("ui/bidi").flipDirectionIfMirroredUILayout(ges_ev.direction)
+  if direction == "south" or direction == "east" then
+    -- Swipe down, or right like the ‹ back arrow, to go back.
+    return self:onClose()
+  elseif direction == "west" or direction == "north" then
     UIManager:show(TextViewer:new {
       title = _("Description"),
       text = plainDescription(self.manga.description) or _("No description."),
     })
-  elseif ges_ev.direction == "east" or ges_ev.direction == "west" or ges_ev.direction == "north" then
-    -- no use for now
-    do end -- luacheck: ignore 541
+    return true
   else     -- diagonal swipe
     -- trigger full refresh
     UIManager:setDirty(nil, "full", nil, true)
@@ -453,9 +459,10 @@ end
 
 --- @param raw_manga Manga
 --- @param on_return_callback fun()|nil
+--- @param from_chapter_list boolean|nil opened from the manga's chapter list
 --- @return boolean shown false when the details could not be fetched or the
 --- user cancelled: the caller should then stay open.
-function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
+function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback, from_chapter_list)
   local response = self:refreshDetails(raw_manga.source.id, raw_manga.id)
   if response == nil then
     return false
@@ -467,6 +474,7 @@ function MangaInfoWidget:fetchAndShow(raw_manga, on_return_callback)
     manga = response.body[1],
     per_read = response.body[2],
     on_return_callback = on_return_callback,
+    from_chapter_list = from_chapter_list,
   }
   UIManager:show(widget)
   return true

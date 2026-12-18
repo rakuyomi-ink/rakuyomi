@@ -1,3 +1,5 @@
+local compareChapterNumbers = require("chapters/compareChapterNumbers")
+
 --- Finds the previous chapter (earlier in story) from the given chapter.
 --- This mirrors findNextChapter but in the opposite direction.
 ---
@@ -8,38 +10,35 @@
 --- the chapter list is ordered newest first.
 --- @return Chapter|nil chapter The previous chapter, if found, or nil.
 local function findPreviousChapter(chapters, current_chapter, is_desc)
-  local best_candidate = nil
+  -- Two separate searches, as in findNextChapter, so a numbered candidate
+  -- is never compared with a dated one (that compared a number with nil and
+  -- crashed KOReader).
+  local by_number = nil
+  local by_date = nil
 
   for __, candidate in ipairs(chapters) do
     if candidate.chapter_num ~= nil and current_chapter.chapter_num ~= nil then
-      if candidate.chapter_num >= current_chapter.chapter_num then
-        goto continue
+      if compareChapterNumbers(candidate, current_chapter) < 0 then
+        local closer = by_number and compareChapterNumbers(candidate, by_number)
+        if by_number == nil or closer > 0 then
+          by_number = candidate
+        elseif closer == 0
+            and current_chapter.scanlator ~= nil
+            and candidate.scanlator == current_chapter.scanlator then
+          -- Same number: prefer the same scanlation group.
+          by_number = candidate
+        end
       end
-
-      if best_candidate == nil then
-        best_candidate = candidate
-      elseif candidate.chapter_num > best_candidate.chapter_num then
-        best_candidate = candidate
-      elseif candidate.chapter_num == best_candidate.chapter_num
-          and current_chapter.scanlator ~= nil
-          and candidate.scanlator == current_chapter.scanlator then
-        best_candidate = candidate
-      end
-
-      goto continue
-    end
-
-    -- Both chapter numbers are unknown: compare by publish date instead,
-    -- picking the closest chapter published before the current one.
-    if candidate.last_updated ~= nil and current_chapter.last_updated ~= nil
+    elseif candidate.last_updated ~= nil and current_chapter.last_updated ~= nil
         and candidate.last_updated < current_chapter.last_updated then
-      if best_candidate == nil or candidate.last_updated > best_candidate.last_updated then
-        best_candidate = candidate
+      -- A chapter number is unknown: the closest chapter published before.
+      if by_date == nil or candidate.last_updated > by_date.last_updated then
+        by_date = candidate
       end
     end
-
-    ::continue::
   end
+
+  local best_candidate = by_number or by_date
 
   if best_candidate ~= nil then
     return best_candidate

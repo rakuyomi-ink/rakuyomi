@@ -31,7 +31,7 @@
   a { color: var(--ink); font-weight: 700; }
   code {
     font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em;
-    background: #eee; padding: 1px 6px; border-radius: 3px;
+    background: #eee; padding: 1px 6px; border-radius: 3px; overflow-wrap: anywhere;
   }
   .panel { border: var(--rule); box-shadow: var(--shadow); padding: 18px 22px; margin: 24px 0; }
   .panel.dark { background: var(--ink); color: var(--paper); box-shadow: 6px 6px 0 #999; }
@@ -57,12 +57,15 @@
   figcaption strong { color: var(--ink); display: block; }
   figure.wide { margin-top: 28px; }
   .panel.credits p { font-size: 16px; }
+  .demo-frame { width: 100%; height: 900px; border: 0; display: block; margin: 8px 0 0; }
+  .demo-open { font-size: 15px; }
   .part { background: var(--ink); color: var(--paper); padding: 22px 24px; margin: 64px 0 8px; box-shadow: 6px 6px 0 #999; }
   .part span { font-weight: 700; letter-spacing: 3px; font-size: 14px; }
   .part h2 { border: 0; color: var(--paper); margin: 4px 0 6px; padding: 0; font-size: 32px; }
   .part p { margin: 0; }
   .part a { color: var(--paper); }
   figure.step-shot { max-width: 320px; margin: 14px 0 0; }
+  td figure.step-shot { max-width: 100%; }
   nav.toc { border: var(--rule); padding: 14px 22px; }
   nav.toc ol { margin: 6px 0; padding-left: 22px; }
   footer { margin-top: 64px; border-top: var(--rule); padding-top: 16px; color: var(--subtle); font-size: 15px; }
@@ -80,27 +83,34 @@
   <p>How to jailbreak your Kindle, install KOReader and rakuyomi, and read manga on it.</p>
 </header>
 
-<p>rakuyomi is a manga reader that runs inside <a href="https://github.com/koreader/koreader">KOReader</a>, a free reading app for e-readers. You search for manga, add it to your library, download chapters and read them on your Kindle.</p>
-<p>This guide uses my redesigned version of rakuyomi. It works the same as the original, with a new look and a home screen.</p>
-<p>Plan on about an hour. Most of that is the jailbreak.</p>
+<p><a href="https://github.com/koreader/koreader">KOReader</a> is a free reading app for e-readers. rakuyomi adds manga to it: you find a manga, download its chapters, and read them on your Kindle.</p>
+<p>This guide uses a redesigned rakuyomi, which adds a home screen and easier moving between chapters. It takes about an hour, most of it the jailbreak.</p>
 
 <h2 id="screens">What it looks like</h2>
 <div class="gallery">
   <figure><img src="src/images/redesign/home.png" alt="Home screen with Continue reading and the Reading tab"><figcaption><strong>Home</strong>Continue reading, then your library by tab.</figcaption></figure>
   <figure><img src="src/images/redesign/chapters.png" alt="Chapter list of a manga"><figcaption><strong>Chapters</strong>Resume, download, set a status or category.</figcaption></figure>
   <figure><img src="src/images/redesign/details.png" alt="Manga details page"><figcaption><strong>Details</strong>Cover, progress, status and description.</figcaption></figure>
-  <figure><img src="src/images/redesign/search.png" alt="Search results"><figcaption><strong>Search</strong>Add to your library in one tap.</figcaption></figure>
+  <figure><img src="src/images/redesign/search.png" alt="Search results"><figcaption><strong>Search</strong>Tap + ADD to put a manga in your library.</figcaption></figure>
   <figure><img src="src/images/redesign/sources.png" alt="Available sources with INSTALL and INSTALLED tags"><figcaption><strong>Sources</strong>Pick the manga sites you read from.</figcaption></figure>
-  <figure><img src="src/images/redesign/categories.png" alt="Categories tab"><figcaption><strong>Categories</strong>Group your manga your way.</figcaption></figure>
+  <figure><img src="src/images/redesign/categories.png" alt="Categories tab"><figcaption><strong>Categories</strong>Your own groups of manga.</figcaption></figure>
 </div>
-<figure class="wide"><img src="src/images/redesign/reader-end.png" alt="The chapter bar at the bottom of a chapter's last page"><figcaption><strong>End of a chapter</strong>Turn the page once more on the last page, and this bar appears: back to the chapters, or straight to the next one.</figcaption></figure>
 
-<div class="panel credits">
-  <strong>Credits</strong>
-  <p>rakuyomi was made by <a href="https://github.com/hanatsumi">hanatsumi</a>, then kept going by Tachibana Shin, and is now maintained by <a href="https://github.com/BaconDroid">BaconDroid</a>. My version is built on BaconDroid's. The sources, downloads, reader and server are all their work.</p>
-  <p>With contributions from <a href="https://github.com/enisbu">enisbu</a>, <a href="https://github.com/kravenos">kravenos</a>, <a href="https://github.com/AnthonyGress">AnthonyGress</a>, <a href="https://github.com/davidgith1">davidgith1</a>, <a href="https://github.com/leakspin">leakspin</a>, <a href="https://github.com/grvctr">grvctr</a>, <a href="https://github.com/Saizan">Saizan</a>, <a href="https://github.com/CalebPeterson404">CalebPeterson404</a>, <a href="https://github.com/cameronnold">cameronnold</a>, <a href="https://github.com/DVHcoding">DVHcoding</a>, <a href="https://github.com/cernoh">cernoh</a>, <a href="https://github.com/DermonCode">DermonCode</a>, <a href="https://github.com/FraI3mega">FraI3mega</a>, <a href="https://github.com/Funkey08">Funkey08</a>, <a href="https://github.com/Jofroop">Jofroop</a>, <a href="https://github.com/NOMADE55">NOMADE55</a>, <a href="https://github.com/mgrimace">mgrimace</a>, <a href="https://github.com/HernandezM-dev">HernandezM-dev</a>, <a href="https://github.com/ohaiibuzzle">ohaiibuzzle</a>, <a href="https://github.com/je09">je09</a>, <a href="https://github.com/rachelmgaldino">rachelmgaldino</a>, <a href="https://github.com/ramonhpr">ramonhpr</a>, <a href="https://github.com/T0pii">T0pii</a>, <a href="https://github.com/tramch">tramch</a>, <a href="https://github.com/yvolchkov">yvolchkov</a>, <a href="https://github.com/chiinthedesert">chiinthedesert</a>, <a href="https://github.com/issun-to-ookami">issun-to-ookami</a>, <a href="https://github.com/naestech">naestech</a>, <a href="https://github.com/trulow">trulow</a>, and everyone who translated it.</p>
-  <p>Thanks also to <a href="https://github.com/koreader/koreader">KOReader</a>, the <a href="https://github.com/Aidoku-Community/sources">Aidoku community sources</a> and <a href="https://kindlemodding.org/">kindlemodding.org</a>. The redesign is by me, <a href="https://github.com/Shriyashzzz">Shriyashzzz</a>.</p>
-</div>
+<h2 id="try">Try the reader</h2>
+<p>Tap the page to turn it, and the bottom for the menu.</p>
+<iframe class="demo-frame" id="reader-demo" src="reader-demo.html?embed" title="Interactive model of the rakuyomi reader" loading="lazy"></iframe>
+<p class="demo-open"><a href="reader-demo.html">Open the demo on its own page</a></p>
+<script>
+  // The demo tells this page how tall it is, so it never needs a scroll bar.
+  window.addEventListener("message", function (e) {
+    var frame = document.getElementById("reader-demo");
+    if (e.source === frame.contentWindow && e.data && e.data.rakuyomiDemoHeight) {
+      frame.style.height = e.data.rakuyomiDemoHeight + "px";
+    }
+  });
+</script>
+
+
 
 <nav class="toc">
   <strong>ON THIS PAGE</strong>
@@ -119,7 +129,9 @@
         <li><a href="#first-run">Your first manga</a></li>
       </ol>
     </li>
-    <li><a href="#daily">Every day use</a></li>
+    <li><a href="#reading">Reading manga</a></li>
+    <li><a href="#other-devices">Not a Kindle?</a></li>
+    <li><a href="#daily">Everyday use</a></li>
     <li><a href="#help">Something went wrong</a></li>
     <li><a href="#new">What's new in this redesign</a></li>
   </ol>
@@ -133,14 +145,14 @@
 <div class="part" id="part1">
   <span>PART 1</span>
   <h2>Set up your Kindle</h2>
-  <p>Jailbreak the Kindle and install KOReader. Skip this part if KOReader already runs on your Kindle.</p>
+  <p>Jailbreak the Kindle and install KOReader.</p>
 </div>
 
 <h2 id="before">Before you start</h2>
 <div class="panel">
   <strong>Read this first</strong>
-  <p>Jailbreaking changes your Kindle's software. It's safe when you follow the guide exactly, but you do it at your own risk, and it may void your warranty.</p>
-  <p>Do one step, check it worked (each step says how), then move on.</p>
+  <p>Jailbreaking changes your Kindle's software. Follow each step exactly and it is safe. You do it at your own risk, and it may end your Amazon warranty.</p>
+  <p>Do one step at a time. Where a step says "It worked if", check that before moving on.</p>
 </div>
 <p><strong>You'll need:</strong></p>
 <ul>
@@ -149,20 +161,20 @@
   <li>Wi-Fi.</li>
   <li><strong>On a Mac:</strong> newer Kindles don't show up in Finder. Install the free <a href="https://openmtp.ganeshrvel.com/">OpenMTP</a> app. It shows your Mac on the left and the Kindle on the right, and you drag files between them. On Windows, the Kindle appears in File Explorer like a USB stick.</li>
 </ul>
-<p><strong>Back up your books first.</strong> Connect the Kindle and copy its <code>documents</code> folder to your computer.</p>
+<p><strong>Back up your books first.</strong> Connect the Kindle to the computer. In the Kindle's top folder there's a folder called <code>documents</code>. Copy it to your computer.</p>
 
-<p><strong>Words you'll see:</strong></p>
+<p><strong>Words you'll see</strong>, in the order they come up:</p>
 <table>
   <tr><th>Word</th><th>What it means</th></tr>
   <tr><td>Jailbreak</td><td>Unlocking the Kindle so it can run apps that aren't from Amazon.</td></tr>
-  <tr><td>Firmware</td><td>The Kindle's own software version, like <code>5.17.1</code>.</td></tr>
+  <tr><td>Firmware</td><td>The Kindle's software version, like <code>5.17.1</code>.</td></tr>
   <tr><td>KOReader</td><td>A free reading app for e-readers. rakuyomi runs inside it.</td></tr>
+  <tr><td>Top folder</td><td>The first folder you see when you open the Kindle on your computer.</td></tr>
   <tr><td>Plugin</td><td>An add-on for KOReader. rakuyomi is one: a folder named <code>rakuyomi.koplugin</code>.</td></tr>
-  <tr><td>Zip</td><td>A single file that holds a folder. You open (unzip) it to get the folder out.</td></tr>
-  <tr><td>Fork</td><td>A copy of someone's project with changes. This redesign is a fork of rakuyomi.</td></tr>
-  <tr><td>Release</td><td>A finished version on GitHub, with files to download under <strong>Assets</strong>.</td></tr>
-  <tr><td>Source</td><td>A manga website rakuyomi reads from. You choose which ones to install.</td></tr>
-  <tr><td>Source list</td><td>A catalogue of sources. rakuyomi comes with two, so you can install sources straight away.</td></tr>
+  <tr><td>Release, Assets</td><td>A release is a finished version on GitHub. Its files are listed under <strong>Assets</strong>.</td></tr>
+  <tr><td>Zip</td><td>One file that holds a folder. You unzip it to get the folder out.</td></tr>
+  <tr><td>Source</td><td>A manga website rakuyomi reads from. You pick which ones to install.</td></tr>
+  <tr><td>RTL / LTR</td><td>Right to left / left to right: which way the pages go. Japanese manga reads right to left; most comics read left to right.</td></tr>
 </table>
 
 <h2 id="jailbreak">Step 1: jailbreak your Kindle</h2>
@@ -171,25 +183,25 @@
   <li><strong>Read the introduction.</strong> Open <a href="https://kindlemodding.org/jailbreaking/index.html">Jailbreaking Your Kindle</a> and read the warnings.</li>
   <li><strong>Note your Kindle's details.</strong> On the Kindle, tap <strong>⋮ (three dots, top right) → Settings → Device options → Device info</strong>. Write down the <strong>firmware version</strong> and the <strong>serial number</strong>. The jailbreak wizard asks for both, and you need the firmware again in Part 2.</li>
   <li><strong>Find your jailbreak.</strong> Open the <a href="https://kindlemodding.org/jailbreak-wizard.html">jailbreak wizard</a> and answer its questions. It tells you which jailbreak to use.</li>
-  <li><strong>Do the jailbreak it names,</strong> step by step, exactly as written.</li>
+  <li><strong>Do the jailbreak it names,</strong> exactly as written. It's a page of numbered steps on kindlemodding.org; when you reach its end, come back here for Step 2.</li>
 </ol>
 <div class="panel">
-  <strong>Never</strong>
-  <p>Don't update, downgrade or factory reset a jailbroken Kindle unless a kindlemodding.org guide tells you to. An Amazon update can undo the jailbreak.</p>
+  <strong>Keep in mind</strong>
+  <p>An Amazon update can undo the jailbreak. So don't update the Kindle, go back to an older version, or reset it, unless a kindlemodding.org guide tells you to.</p>
 </div>
 
 <h2 id="cleanup">Step 2: clean up after the jailbreak</h2>
 <ol class="steps">
-  <li><strong>Delete leftover update files.</strong> Connect the Kindle to the computer. In its top folder (not inside any other folder), delete any file named <code>update.bin.tmp.partial</code> or ending in <code>.bin</code>, and any filler files the jailbreak guide had you add. If there are none, that's fine.</li>
-  <li><strong>Stop automatic updates.</strong> Follow <a href="https://kindlemodding.org/jailbreaking/prevent-auto-update/">Prevent Automatic Updates</a>. Some jailbreaks (WinterBreak, SpringBreak, Sanctuary) already block them: the <a href="https://kindlemodding.org/jailbreaking/Legacy/post-jailbreak/disable-ota.html">Disabling OTA Updates</a> page says which.</li>
+  <li><strong>Delete leftover update files.</strong> Connect the Kindle to the computer. In its top folder, delete any file named <code>update.bin.tmp.partial</code> or ending in <code>.bin</code>, and any files the jailbreak guide told you to add. These are only leftovers: your books are not affected. If there are none, that's fine.</li>
+  <li><strong>Stop automatic updates.</strong> Follow <a href="https://kindlemodding.org/jailbreaking/prevent-auto-update/">Prevent Automatic Updates</a>. Some jailbreaks (WinterBreak, SpringBreak, Sanctuary) already block them. The <a href="https://kindlemodding.org/jailbreaking/Legacy/post-jailbreak/disable-ota.html">Disabling OTA Updates</a> page (OTA: automatic updates over Wi-Fi) tells you if yours does.</li>
   <li><strong>Restart the Kindle.</strong> Hold the power button, then tap <strong>Restart</strong>.</li>
 </ol>
 
 <h2 id="koreader">Step 3: install KOReader</h2>
-<p>This follows <a href="https://kindlemodding.org/jailbreaking/whats-next/getting-koreader/">Getting KOReader</a> on kindlemodding.org. You type short commands into the Kindle's own search bar, on its home screen.</p>
+<p>This follows <a href="https://kindlemodding.org/jailbreaking/whats-next/getting-koreader/">Getting KOReader</a> on kindlemodding.org. You type short commands into the Kindle's own search bar, on its home screen. KPM is an app store the jailbreak added. Commands that start with <code>;kpm</code> tell it what to do.</p>
 <ol class="steps">
   <li><strong>Turn on Wi-Fi</strong> on the Kindle.</li>
-  <li><strong>Update the package manager.</strong> Tap the search bar on the Kindle's home screen, type <code>;kpm update</code> (it starts with a semicolon) and press Enter on the keyboard. Wait until it finishes.</li>
+  <li><strong>Update KPM.</strong> Tap the search bar on the Kindle's home screen, type <code>;kpm update</code> (it starts with a semicolon) and press Enter on the keyboard. Wait a minute, until the screen stops changing.</li>
   <li><strong>Install KOReader.</strong> In the search bar, type <code>;kpm install koreader</code> and press Enter. Wait a minute.</li>
   <li><strong>Open KOReader.</strong> In the search bar, type <code>;kpm launch koreader</code> and press Enter.
     <p><em>It worked if</em> KOReader's file browser fills the screen, with a list of folders.</p></li>
@@ -211,16 +223,16 @@
       <tr><td>Firmware lower than 5.16.3, on a Paperwhite 3rd generation or older, Voyage, Kindle 7th generation or older, or Oasis 1st generation</td><td><code>rakuyomi-kindlea9.zip</code></td></tr>
       <tr><td>Firmware lower than 5.16.3, any other Kindle</td><td><code>rakuyomi-kindle.zip</code></td></tr>
     </table>
-    <p>Comparing versions: read them number by number. 5.16.21 is higher than 5.16.3, because 21 is more than 3.</p>
-    <p>Not sure which model you have? Sign in to your Amazon account, open <strong>Content &amp; Devices → Devices</strong>, and it shows the model and generation, like "Kindle Paperwhite (7th Generation)".</p>
+    <p>5.16.21 counts as higher than 5.16.3 (21 is more than 3).</p>
+    <p>Not sure which model you have? On amazon.com, sign in, open <strong>Account → Content &amp; Devices → Devices</strong>, and it shows the model and generation, like "Kindle Paperwhite (7th Generation)".</p>
   </li>
-  <li><strong>Download it.</strong> Open this fork's <a href="https://github.com/rakuyomi-ink/rakuyomi/releases">Releases page</a>. Under the newest release, open <strong>Assets</strong> (tap it if it's folded) and download your file.</li>
-  <li><strong>Unzip it.</strong> Double-click the zip. You get a folder named <code>rakuyomi.koplugin</code>.
+  <li><strong>Download it.</strong> Open the <a href="https://github.com/rakuyomi-ink/rakuyomi/releases">Releases page</a>. Under the newest version, open <strong>Assets</strong> (the list of files; if it's hidden, click <strong>Assets</strong> to show it) and download your file. Don't download <strong>Source code</strong>: that's the program's code, not the app.</li>
+  <li><strong>Unzip it.</strong> On Windows, right-click the zip and choose <strong>Extract All → Extract</strong>. On a Mac, double-click it. A folder named <code>rakuyomi.koplugin</code> appears next to the zip.
     <p>If you get a folder with a different name instead, look inside it: the one to copy is always the folder named exactly <code>rakuyomi.koplugin</code>.</p></li>
-  <li><strong>Connect the Kindle</strong> to the computer with the USB cable. On a Mac, open OpenMTP: your Mac is on the left side, the Kindle on the right.</li>
+  <li><strong>Connect the Kindle</strong> to the computer with the USB cable. On a Mac, open OpenMTP.</li>
   <li>
     <strong>Copy the folder into KOReader's plugins.</strong>
-    On the Kindle's side, open the <code>koreader</code> folder, then <code>plugins</code>. Drag the <code>rakuyomi.koplugin</code> folder in there.
+    Open the Kindle (in OpenMTP on a Mac, or in File Explorer on Windows), open its <code>koreader</code> folder, then <code>plugins</code>. Drag the <code>rakuyomi.koplugin</code> folder in there.
     <p><em>It worked if</em> you now see <code>koreader/plugins/rakuyomi.koplugin</code>, next to other folders ending in <code>.koplugin</code>.</p>
     <div class="panel">
       <strong>Updating an old rakuyomi?</strong>
@@ -231,66 +243,88 @@
   <li><strong>Disconnect.</strong> On Windows, right-click the Kindle and choose <strong>Eject</strong>. On a Mac, quit OpenMTP. Then unplug the cable.</li>
   <li><strong>Restart KOReader.</strong> Tap the top of the screen to open KOReader's menu. Open the last tab (☰), then tap <strong>Exit → Restart KOReader</strong>.</li>
   <li><strong>Open rakuyomi.</strong> Tap the top of the screen, open the 🔍 tab, then tap <strong>Rakuyomi</strong>.
-    <p><em>It worked if</em> a screen titled <strong>RAKUYOMI</strong> opens, with Reading, Plan to read, Done and Categories tabs.</p></li>
+    <p><em>It worked if</em> a screen titled <strong>RAKUYOMI</strong> opens, with <strong>READING</strong>, <strong>PLAN TO READ</strong>, <strong>DONE</strong> and <strong>CATEGORIES</strong> tabs.</p></li>
 </ol>
 
 <h2 id="first-run">Step 2: your first manga</h2>
-<p>rakuyomi starts with no manga sites installed, so <strong>search finds nothing until you install a source</strong>. Install one first, then search.</p>
+<p>rakuyomi starts with no manga sites installed, so <strong>search finds nothing until you install a source</strong>.</p>
 <ol class="steps">
-  <li><strong>Turn on Wi-Fi in KOReader.</strong> Tap the top of the screen, open the ⚙ tab, then <strong>Network → Wi-Fi connection</strong>.</li>
-  <li><strong>Install a source.</strong> On the rakuyomi home, tap <strong>☰ → Manage sources → + ADD</strong>. You see every manga site you can install. Tap one marked <strong>INSTALL</strong>. <strong>LANG</strong> at the top filters by language (English is picked at first).
+  <li><strong>Turn on Wi-Fi in KOReader.</strong> KOReader has its own Wi-Fi switch, separate from the Kindle's. Tap the top of the screen, open the ⚙ tab, then <strong>Network → Wi-Fi connection</strong>.</li>
+  <li><strong>Install a source.</strong> On the rakuyomi home, tap <strong>☰ → Manage sources → + ADD</strong>. You see every manga site you can install. Tap one marked <strong>INSTALL</strong>: any site in your language is fine to start with, and you can add more later. <strong>LANG</strong> at the top filters by language (English is picked at first).
     <figure class="step-shot"><img src="src/images/redesign/menu.png" alt="The rakuyomi menu, with Manage sources in the middle"><figcaption>The ☰ menu: <strong>Manage sources</strong> is in the middle.</figcaption></figure>
     <p><em>It worked if</em> its tag changes to <strong>INSTALLED</strong>.</p>
     <figure class="step-shot"><img src="src/images/redesign/sources.png" alt="Available sources, with INSTALL and INSTALLED tags"></figure></li>
   <li><strong>Search.</strong> Go back to the home, tap 🔍 and type a title. Tap <strong>+ ADD</strong> on a result to put it in your library.</li>
-  <li><strong>Read.</strong> Tap the manga, then <strong>START</strong>. Turn pages by tapping or swiping as usual.
-    <p>On a chapter's last page, turn the page once more: a bar appears with <strong>‹ CHAPTERS</strong> and <strong>NEXT CHAPTER ›</strong>. Turning the page again opens the next chapter.</p></li>
+  <li><strong>Read.</strong> Tap the manga, then the black <strong>START CH. 1</strong> button (it says <strong>RESUME</strong> once you've started). <a href="#reading">Reading manga</a>, next, shows how to turn pages.</li>
 </ol>
 
-<h2 id="daily">Every day use</h2>
+<h2 id="reading">Reading manga</h2>
+<figure class="wide"><img src="src/images/redesign/tap-zones.svg" alt="Where to tap: the wide part of the page is next, the narrow strip goes back, the top and bottom open the two menus. Manga and comics are mirrored."><figcaption><strong>Where to tap</strong>Manga and comics are mirror images.</figcaption></figure>
+<table>
+  <tr><th>To</th><th>Do this</th></tr>
+  <tr><td>Turn the page</td><td>Tap the wide part. Manga: the left side. Back: the narrow strip.</td></tr>
+  <tr><td>Next chapter</td><td>Keep turning past the last page. A bar shows <strong>NEXT CHAPTER</strong>.</td></tr>
+  <tr><td>Previous chapter</td><td>On page 1, turn back twice.</td></tr>
+  <tr><td>Reading menu</td><td>Tap the bottom.</td></tr>
+  <tr><td>KOReader's menu</td><td>Tap the top: settings, Wi-Fi, Exit.</td></tr>
+  <tr><td>Back to the chapter list</td><td>KOReader's menu → ☰ → <strong>Back to chapter list</strong>.</td></tr>
+</table>
+<p><strong>The reading menu:</strong> <strong>HOME</strong> · the direction (<strong>RTL</strong>, <strong>LTR</strong>, <strong>VERTICAL</strong>, <strong>SCROLL</strong>; tap if pages go the wrong way) · <strong>PREV</strong> · the chapter's name (pick another chapter) · <strong>NEXT</strong>.</p>
+<p>Missing? ☰ → <strong>Settings</strong> → <strong>Display the expanded rakuyomi bottom toolbar in the reader</strong>.</p>
+
+<h2 id="other-devices">Not a Kindle?</h2>
+<ul>
+  <li><strong>Kobo and PocketBook:</strong> install KOReader the way its <a href="https://github.com/koreader/koreader/wiki">wiki</a> explains for your device. Then download <code>rakuyomi-kindle.zip</code> (the Kindle file works there too) and follow Part 2, Step 1 from "Unzip it".</li>
+  <li><strong>reMarkable Paper Pro:</strong> the same, with <code>rakuyomi-aarch64.zip</code>.</li>
+  <li><strong>KOReader on a Linux computer:</strong> the same, with <code>rakuyomi-desktop.zip</code>.</li>
+  <li><strong>Android isn't supported.</strong> rakuyomi needs a helper app on Android that is no longer published, so it can't run there.</li>
+</ul>
+
+<h2 id="daily">Everyday use</h2>
 <ul>
   <li><strong>Opening KOReader later:</strong> type <code>;kpm launch koreader</code> in the Kindle's search bar again.</li>
   <li><strong>Back to the Kindle's own home:</strong> in KOReader, tap the top of the screen, open ☰, then <strong>Exit → Exit</strong>.</li>
   <li><strong>Read offline:</strong> on a manga's page, tap <strong>DOWNLOAD UNREAD</strong> while on Wi-Fi.</li>
-  <li><strong>Organise:</strong> <strong>STATUS</strong> moves a manga between Reading, Plan to read and Done. <strong>CATEGORY</strong> adds it to your own groups; make new ones on the home's Categories tab.</li>
+  <li><strong>Organize:</strong> <strong>STATUS</strong> moves a manga between Reading, Plan to read and Done. <strong>CATEGORY</strong> adds it to your own groups; make new ones on the home's Categories tab.</li>
   <li><strong>Long-press</strong> a manga in your library to rate it, write a note, or remove it.</li>
-  <li><strong>Long lists:</strong> <strong>«</strong> and <strong>»</strong> at the bottom jump to the first and last page. Tap <strong>PAGE 1 OF 40</strong> to type a page number.</li>
-  <li><strong>Chapter stamps:</strong> the black <strong>RESUME</strong> marks where you left off. A grey <strong>READ</strong> marks a chapter you finished.</li>
-  <li><strong>Updating this plugin:</strong> download the new zip from the <a href="https://github.com/rakuyomi-ink/rakuyomi/releases">Releases page</a> and repeat Part 2, Step 1. Don't install updates from the original rakuyomi's releases: they replace this redesign.</li>
+  <li><strong>Updating this plugin:</strong> download the new zip from the <a href="https://github.com/rakuyomi-ink/rakuyomi/releases">Releases page</a> and repeat Part 2, Step 1 (it says to delete the old folder first). Don't use updates from the original rakuyomi: they would remove this new look.</li>
 </ul>
 <div class="panel dark">
   <strong>Tip</strong>
-  <p>To open rakuyomi as soon as KOReader starts, install <a href="https://github.com/mgrimace/startrakuyomi.koplugin">startrakuyomi</a> the same way as Part 2, Step 1.</p>
+  <p>To open rakuyomi as soon as KOReader starts, add <a href="https://github.com/mgrimace/startrakuyomi.koplugin">startrakuyomi</a>, another small plugin. On its page, download it, then copy its <code>.koplugin</code> folder into <code>koreader/plugins</code> the same way as Part 2, Step 1.</p>
 </div>
 
 <h2 id="help">Something went wrong</h2>
 <table>
   <tr><th>Problem</th><th>Try this</th></tr>
-  <tr><td><code>;kpm</code> commands do nothing</td><td>The jailbreak didn't finish. Go back to its guide on <a href="https://kindlemodding.org/">kindlemodding.org</a>.</td></tr>
+  <tr><td><code>;kpm</code> commands do nothing</td><td>KPM isn't installed yet, or the jailbreak didn't finish. Go back to the jailbreak's steps on <a href="https://kindlemodding.org/">kindlemodding.org</a>.</td></tr>
   <tr><td>Rakuyomi isn't in the 🔍 tab</td><td>Check the folder is at exactly <code>koreader/plugins/rakuyomi.koplugin</code>, not inside another folder. Then restart KOReader.</td></tr>
   <tr><td>The Kindle doesn't show up on the computer</td><td>Unlock the Kindle's screen, try another cable, and on a Mac use OpenMTP.</td></tr>
   <tr><td>No sources to install</td><td>Turn on Wi-Fi. If the list is still empty, check <strong>☰ → Source lists</strong> has <code>https://aidoku-community.github.io/sources/index.min.json</code>; if not, add it with <strong>+ ADD</strong>.<figure class="step-shot"><img src="src/images/redesign/source-lists.png" alt="Source lists with the Aidoku and LNReader lists"><figcaption>How Source lists should look.</figcaption></figure></td></tr>
   <tr><td>Search finds nothing</td><td>Turn on Wi-Fi, and check you installed at least one source.</td></tr>
-  <tr><td>KOReader closes by itself</td><td>Connect the Kindle and open <code>koreader/crash.log</code>. Copy the last lines into a report on the <a href="https://github.com/rakuyomi-ink/rakuyomi/issues">issues page</a>.</td></tr>
-  <tr><td>Wrong zip</td><td>rakuyomi shows an error or doesn't open. Your Kindle and library are fine: delete the plugin folder and copy in the folder from the right zip.</td></tr>
+  <tr><td>KOReader closes by itself</td><td>Connect the Kindle and open <code>koreader/crash.log</code>. Copy the last lines into a report on the <a href="https://github.com/rakuyomi-ink/rakuyomi/issues">issues page</a> (you need a free GitHub account to post).</td></tr>
+  <tr><td>rakuyomi shows an error or won't open</td><td>You may have the wrong zip. Check the table in Part 2, Step 1. Your Kindle and library are fine: delete the plugin folder and copy in the folder from the right zip.</td></tr>
 </table>
 <p>For anything about the jailbreak or KOReader itself, see <a href="https://kindlemodding.org/">kindlemodding.org</a>.</p>
 
 <h2 id="new">What's new in this redesign</h2>
-<p>For people who used rakuyomi before:</p>
 <ul>
-  <li><strong>A home screen</strong> that opens first: continue reading, then Reading, Plan to read, Done and Categories tabs. The classic library is still in <strong>☰ → Open the classic library</strong>.</li>
-  <li><strong>The same look on every screen:</strong> chapter lists, search, details, notifications, settings, menus and popups.</li>
-  <li><strong>Leave a chapter easily:</strong> the chapter bar at the end of each chapter.</li>
-  <li><strong>Long lists:</strong> first and last page buttons, and tap the page number to jump.</li>
-  <li><strong>Ratings and notes</strong> for each manga, and <strong>your own sleep screen</strong> (your pictures, or the cover of what you're reading).</li>
-  <li><strong>Fixes:</strong> memory leaks that slowed long searches, a crash on chapters without numbers, cancelling downloads, and locked chapters.</li>
-  <li><strong>Other e-readers:</strong> Kobo and PocketBook use <code>rakuyomi-kindle.zip</code>, and the reMarkable Paper Pro uses <code>rakuyomi-aarch64.zip</code>. They install KOReader their own way, then follow Part 2, Step 1 from "Unzip it".</li>
-  <li><strong>Android isn't supported.</strong> rakuyomi needs a helper app on Android that is no longer published, so it can't run there.</li>
+  <li><strong>A home screen</strong>, with your library in tabs. The old one is in ☰ → <strong>Open the classic library</strong>.</li>
+  <li><strong>Between chapters:</strong> a bar at the end of a chapter opens the next one. Going back from page 1 opens the previous chapter on its last page.</li>
+  <li><strong>Reading direction per manga.</strong> NEXT sits on the side you tap to turn pages.</li>
+  <li><strong>Ratings, notes</strong> and <strong>your own sleep screen</strong>.</li>
+  <li><strong>Fixes</strong> for crashes, chapter order and slow searches.</li>
 </ul>
 
+<div class="panel credits">
+  <strong>Credits</strong>
+  <p>rakuyomi was made by <a href="https://github.com/hanatsumi">hanatsumi</a>, then kept going by Tachibana Shin, and is now maintained by <a href="https://github.com/BaconDroid">BaconDroid</a>. This version is built on BaconDroid's. The sources, downloads, reader and server are all their work.</p>
+  <p>With contributions from <a href="https://github.com/enisbu">enisbu</a>, <a href="https://github.com/kravenos">kravenos</a>, <a href="https://github.com/AnthonyGress">AnthonyGress</a>, <a href="https://github.com/davidgith1">davidgith1</a>, <a href="https://github.com/leakspin">leakspin</a>, <a href="https://github.com/grvctr">grvctr</a>, <a href="https://github.com/Saizan">Saizan</a>, <a href="https://github.com/CalebPeterson404">CalebPeterson404</a>, <a href="https://github.com/cameronnold">cameronnold</a>, <a href="https://github.com/DVHcoding">DVHcoding</a>, <a href="https://github.com/cernoh">cernoh</a>, <a href="https://github.com/DermonCode">DermonCode</a>, <a href="https://github.com/FraI3mega">FraI3mega</a>, <a href="https://github.com/Funkey08">Funkey08</a>, <a href="https://github.com/Jofroop">Jofroop</a>, <a href="https://github.com/NOMADE55">NOMADE55</a>, <a href="https://github.com/mgrimace">mgrimace</a>, <a href="https://github.com/HernandezM-dev">HernandezM-dev</a>, <a href="https://github.com/ohaiibuzzle">ohaiibuzzle</a>, <a href="https://github.com/je09">je09</a>, <a href="https://github.com/rachelmgaldino">rachelmgaldino</a>, <a href="https://github.com/ramonhpr">ramonhpr</a>, <a href="https://github.com/T0pii">T0pii</a>, <a href="https://github.com/tramch">tramch</a>, <a href="https://github.com/yvolchkov">yvolchkov</a>, <a href="https://github.com/chiinthedesert">chiinthedesert</a>, <a href="https://github.com/issun-to-ookami">issun-to-ookami</a>, <a href="https://github.com/naestech">naestech</a>, <a href="https://github.com/trulow">trulow</a>, and everyone who translated it.</p>
+  <p>Thanks also to <a href="https://github.com/koreader/koreader">KOReader</a>, the <a href="https://github.com/Aidoku-Community/sources">Aidoku community sources</a> and <a href="https://kindlemodding.org/">kindlemodding.org</a>. The redesign is by <a href="https://github.com/Shriyashzzz">Shriyashzzz</a>.</p>
+</div>
+
 <footer>
-  Licensed under the AGPL-3.0, like the original rakuyomi. Credits are at the top of this page.
+  Licensed under the AGPL-3.0, like the original rakuyomi.
 </footer>
 
 </main>

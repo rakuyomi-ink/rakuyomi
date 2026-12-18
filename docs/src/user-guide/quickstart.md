@@ -38,15 +38,15 @@ Whenever you see an item with a &nbsp;<i class="fa fa-ellipsis-v"></i>&nbsp; ico
 For example, tap-and-holding on a manga in the **search results** will prompt you to add it to your **Library** for easier access later.
 ```
 
-rakuyomi will open the selected chapter in KOReader's reader. To return to rakuyomi at any time, tap on the top section of the screen to bring up the menu bar, go to the <i class="fa fa-bars"></i> menu, and select **Go back to Rakuyomi**.
+rakuyomi will open the selected chapter in KOReader's reader. To return to rakuyomi at any time, tap the top of the screen to open KOReader's menu, open the <i class="fa fa-bars"></i> tab, and select **Back to chapter list** (called **Go back to Rakuyomi** in older versions). On devices with a Back button, it does the same. rakuyomi's reading menu (tap the bottom of the screen) has **HOME**, for rakuyomi's home screen.
 
 <div style="display: flex; justify-content: center; gap: 10px;">
     <img src="./user-guide/images/manga-reader.png" alt="manga reader view" width="48%" style="max-height: 70vh"/>
-    <img src="./user-guide/images/go-back-to-rakuyomi.png" alt="go back to rakuyomi option" width="48%" style="max-height: 70vh"/>
+    <img src="./user-guide/images/go-back-to-rakuyomi.png" alt="Back to chapter list option" width="48%" style="max-height: 70vh"/>
 </div>
 
 ```admonish tip
-After reaching the last page of a chapter, rakuyomi will automatically download and open the next chapter when you attempt to navigate forward. This seamless transition allows you to continue reading without interruption!
+After reaching the last page of a chapter, turning the page once more shows a bar with **NEXT CHAPTER**, on the side you turn pages with. Turning the page again downloads and opens it. Going back from the first page works the same way, and opens the previous chapter on its last page.
 ```
 
 Congratulations! You're now ready to enjoy manga using rakuyomi. For an enhanced reading experience specifically tailored for manga, check out the [reader's recommended settings](./reader-recommended-settings/) to optimize page navigation, image scaling, and other important display options.

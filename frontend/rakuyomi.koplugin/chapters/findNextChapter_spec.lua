@@ -147,4 +147,34 @@ describe('findNextChapter', function()
 
     assert.is_nil(findNextChapter(chapters, missing))
   end)
+
+  it('should go to the next volume when chapter numbers restart every volume', function()
+    local current_chapter = makeChapter({ volume_num = 1, chapter_num = 10 })
+    local chapters = {
+      makeChapter({ volume_num = 2, chapter_num = 2 }),
+      makeChapter({ volume_num = 2, chapter_num = 1 }),
+      makeChapter({ volume_num = 2, chapter_num = 11 }),
+      current_chapter,
+      makeChapter({ volume_num = 1, chapter_num = 9 }),
+    }
+
+    local next_chapter = findNextChapter(chapters, current_chapter)
+
+    ---@diagnostic disable-next-line: need-check-nil
+    assert.same({ 2, 1 }, { next_chapter.volume_num, next_chapter.chapter_num })
+  end)
+
+  it('should follow chapter numbers when newer chapters have no volume yet', function()
+    local current_chapter = makeChapter({ volume_num = 3, chapter_num = 30 })
+    local chapters = {
+      makeChapter({ chapter_num = 32 }),
+      makeChapter({ chapter_num = 31 }),
+      current_chapter,
+    }
+
+    local next_chapter = findNextChapter(chapters, current_chapter)
+
+    ---@diagnostic disable-next-line: need-check-nil
+    assert.equal(31, next_chapter.chapter_num)
+  end)
 end)

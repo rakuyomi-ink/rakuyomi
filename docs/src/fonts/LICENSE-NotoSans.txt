@@ -1,0 +1,4 @@
+Noto Sans (latin subset, variable weight), from Google Fonts.
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
+It is the font KOReader uses; the reader demo (docs/reader-demo.html) uses it to look like KOReader.
