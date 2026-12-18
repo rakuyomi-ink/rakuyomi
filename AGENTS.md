@@ -78,6 +78,14 @@ Data directory: `$KOREARCHIVE_DIR/rakuyomi/` (Unix) or `/storage/emulated/0/kore
 - KDoc/Javadoc for all Rust public APIs, EmmyLua for Lua
 - Keep Rust backend + Lua frontend loosely coupled via JSON API
 
+## Docs style (README, docs/, in-app text)
+
+- Short beats complete. More words is not more helpful: crowded text gets skipped.
+- One idea per line. Prefer a picture, a small table or a short list to a paragraph.
+- Say only what the reader needs right now; link to the install guide for the rest.
+- Use the exact on-screen labels (HOME, NEXT CHAPTER, Back to chapter list) and one name per thing.
+- Before adding a sentence, try deleting one.
+
 ## Update translation texts
 
 ```sh
