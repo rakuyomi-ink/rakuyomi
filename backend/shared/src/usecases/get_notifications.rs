@@ -1,34 +1,24 @@
 use anyhow::Result;
 
-use crate::{chapter_storage::ChapterStorage, database::Database, model::NotificationInformation};
+use crate::{
+    chapter_storage::ChapterStorage, database::Database, model::NotificationInformation,
+    util::path_to_file_url,
+};
 
 pub async fn get_notifications(
     db: &Database,
     chapter_storage: &ChapterStorage,
 ) -> Result<Vec<NotificationInformation>> {
+    let poster_index = chapter_storage.poster_index().await;
     let mut notifications = db.get_notifications().await?;
 
     for notify in &mut notifications {
-        if notify.manga_cover.is_none() {
-            continue;
+        if let Some(cover) = poster_index
+            .path_for(notify.chapter_id.manga_id())
+            .and_then(|path| path_to_file_url(&path))
+        {
+            notify.manga_cover = Some(cover);
         }
-
-        let output = chapter_storage.poster_exists(notify.chapter_id.manga_id());
-
-        notify.manga_cover = if let Some(path) = output {
-            match url::Url::from_file_path(&path) {
-                Ok(url) => Some(url),
-                Err(_) => match path.canonicalize() {
-                    Ok(canonical_path) => url::Url::from_file_path(canonical_path).ok(),
-                    Err(e) => {
-                        eprintln!("Error canonicalizing path {:?}: {}", path, e);
-                        None
-                    }
-                },
-            }
-        } else {
-            None
-        };
     }
 
     Ok(notifications)

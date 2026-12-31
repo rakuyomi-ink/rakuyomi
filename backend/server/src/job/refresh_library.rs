@@ -3,6 +3,7 @@ use std::sync::Arc;
 use futures::lock::Mutex;
 use serde::Serialize;
 use shared::{
+    chapter_storage::ChapterStorage,
     database::Database,
     source_collection::SourceCollection,
     source_manager::SourceManager,
@@ -40,16 +41,21 @@ pub enum Progress {
     },
 }
 
-pub struct RefreshLibraryDetailsJob {
+pub enum RefreshTarget {
+    Chapters,
+    Details(ChapterStorage),
+}
+
+pub struct RefreshLibraryJob {
     cancellation_token: CancellationToken,
     status: Arc<Mutex<Status>>,
 }
 
-impl RefreshLibraryDetailsJob {
+impl RefreshLibraryJob {
     pub fn spawn_new(
         source_manager: Arc<tokio::sync::Mutex<SourceManager>>,
         database: Arc<Database>,
-        chapter_storage: shared::chapter_storage::ChapterStorage,
+        target: RefreshTarget,
     ) -> Self {
         let cancellation_token = CancellationToken::new();
         let cancellation_token_clone = cancellation_token.clone();
@@ -61,22 +67,19 @@ impl RefreshLibraryDetailsJob {
             let status = status_clone;
             let cancellation_token = cancellation_token_clone;
 
-            let (mangas, source_manager) = {
-                let sm = source_manager.lock().await;
-                let mangas = match get_manga_library(
-                    &database,
-                    &*sm,
-                    &shared::settings::LibrarySortingMode::TitleAsc,
-                )
-                .await
-                {
-                    Ok(m) => m,
-                    Err(e) => {
-                        *status.lock().await = Status::Errored(e.to_string());
-                        return;
-                    }
-                };
-                (mangas, (*sm).clone())
+            let source_manager = source_manager.lock().await.clone();
+            let mangas = match get_manga_library(
+                &database,
+                &source_manager,
+                &shared::settings::LibrarySortingMode::TitleAsc,
+            )
+            .await
+            {
+                Ok(m) => m,
+                Err(e) => {
+                    *status.lock().await = Status::Errored(e.to_string());
+                    return;
+                }
             };
 
             let total = mangas.len();
@@ -108,16 +111,29 @@ impl RefreshLibraryDetailsJob {
                     None => continue,
                 };
 
-                if let Err(e) = usecases::refresh_manga_details(
-                    &cancellation_token,
-                    &database,
-                    &chapter_storage,
-                    source,
-                    &manga_id,
-                    60,
-                )
-                .await
-                {
+                let result = match &target {
+                    RefreshTarget::Chapters => usecases::refresh_manga_chapters(
+                        &cancellation_token,
+                        &database,
+                        source,
+                        &manga_id,
+                        60,
+                    )
+                    .await
+                    .map(|_| ()),
+                    RefreshTarget::Details(chapter_storage) => usecases::refresh_manga_details(
+                        &cancellation_token,
+                        &database,
+                        chapter_storage,
+                        source,
+                        &manga_id,
+                        60,
+                    )
+                    .await
+                    .map(|_| ()),
+                };
+
+                if let Err(e) = result {
                     let mut status_lock = status.lock().await;
                     if let Status::Progressing { errors, .. } = &mut *status_lock {
                         errors.push(format!(
@@ -152,7 +168,7 @@ impl RefreshLibraryDetailsJob {
     }
 }
 
-impl Job for RefreshLibraryDetailsJob {
+impl Job for RefreshLibraryJob {
     type Progress = Progress;
     type Output = Vec<String>;
     type Error = ErrorResponse;

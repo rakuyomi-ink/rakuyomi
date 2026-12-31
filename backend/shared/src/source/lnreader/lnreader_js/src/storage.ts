@@ -1,6 +1,3 @@
-// @libs/storage -- mirrors the LNReader app's Storage/LocalStorage/SessionStorage.
-// Instances are namespaced per plugin: the app constructs `new Storage(pluginId)`
-// and keys are stored as `<pluginId>_DB_<key>` (MMKV in the app, host map here).
 
 interface StorageItem {
   created: string;

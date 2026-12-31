@@ -99,7 +99,6 @@ fn cpu_usage_snapshot() -> Result<(u64, u64), String> {
         return Err("not enough fields in /proc/stat cpu line".into());
     }
 
-    // user + nice + system + idle + iowait + irq + softirq + steal
     let total: u64 = parts.iter().sum();
     let idle = parts[3];
 
@@ -135,43 +134,26 @@ async fn cpu_usage_percent() -> f64 {
     (total_delta.saturating_sub(idle_delta) as f64 / total_delta as f64) * 100.0
 }
 
-fn read_meminfo() -> Result<(u64, u64), String> {
-    let data = fs::read_to_string("/proc/meminfo").map_err(|e| e.to_string())?;
-    let mut total = 0u64;
-    let mut available = 0u64;
-
+fn parse_proc_kb(data: &str, keys: [&str; 2]) -> (u64, u64) {
+    let mut values = [0u64; 2];
     for line in data.lines() {
-        if let Some(val) = line.strip_prefix("MemTotal:") {
-            total = parse_kb_value(val);
-        }
-        if let Some(val) = line.strip_prefix("MemAvailable:") {
-            available = parse_kb_value(val);
+        for (index, key) in keys.into_iter().enumerate() {
+            if let Some(val) = line.strip_prefix(key) {
+                values[index] = parse_kb_value(val);
+            }
         }
     }
+    (values[0], values[1])
+}
 
-    Ok((total, available))
+fn read_proc_kb(path: &str, keys: [&str; 2]) -> Result<(u64, u64), String> {
+    let data = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(parse_proc_kb(&data, keys))
 }
 
 fn parse_kb_value(s: &str) -> u64 {
     let val: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
     val.parse::<u64>().unwrap_or(0) * 1024
-}
-
-fn read_process_status() -> Result<(u64, u64), String> {
-    let data = fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
-    let mut rss = 0u64;
-    let mut vmsize = 0u64;
-
-    for line in data.lines() {
-        if let Some(val) = line.strip_prefix("VmRSS:") {
-            rss = parse_kb_value(val);
-        }
-        if let Some(val) = line.strip_prefix("VmSize:") {
-            vmsize = parse_kb_value(val);
-        }
-    }
-
-    Ok((rss, vmsize))
 }
 
 fn read_filesystem_info(path: &Path) -> Result<FilesystemInfo, String> {
@@ -238,17 +220,18 @@ async fn system_stats(
 
     let cpu_usage = cpu_usage_percent().await;
 
-    let (mem_total, mem_avail) = read_meminfo().unwrap_or_else(|e| {
-        warn!("failed to read meminfo: {e}");
-        (0, 0)
-    });
+    let (mem_total, mem_avail) = read_proc_kb("/proc/meminfo", ["MemTotal:", "MemAvailable:"])
+        .unwrap_or_else(|e| {
+            warn!("failed to read meminfo: {e}");
+            (0, 0)
+        });
 
-    let (proc_rss, proc_vm) = read_process_status().unwrap_or_else(|e| {
-        warn!("failed to read process status: {e}");
-        (0, 0)
-    });
+    let (proc_rss, proc_vm) = read_proc_kb("/proc/self/status", ["VmRSS:", "VmSize:"])
+        .unwrap_or_else(|e| {
+            warn!("failed to read process status: {e}");
+            (0, 0)
+        });
 
-    // Storage path: settings.storage_path or default
     let storage = read_filesystem_info(&downloads_path)
         .map_err(|e| crate::AppError::Other(anyhow::anyhow!("failed to stat storage: {e}")))?;
 
@@ -287,4 +270,18 @@ async fn system_stats(
             memory_virtual_bytes: proc_vm,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proc_kb_lookup_handles_missing_keys_and_non_digits() {
+        assert_eq!(parse_kb_value(" 12x kB"), 12 * 1024);
+        assert_eq!(
+            parse_proc_kb("VmRSS: 1 kB\n", ["VmRSS:", "VmSize:"]),
+            (1024, 0)
+        );
+    }
 }

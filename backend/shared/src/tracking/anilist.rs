@@ -8,9 +8,48 @@ use crate::{
     settings::Settings,
 };
 
-use super::{build_client, post_json, title_candidates, Tracker};
+use super::{build_client, post_json, require_setting, title_candidates, Tracker};
 
 const ANILIST_API_URL: &str = "https://graphql.anilist.co";
+
+#[derive(Serialize)]
+struct GraphQlRequest<'a> {
+    query: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variables: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct GraphQlResponse<T> {
+    data: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct AniListEntry {
+    status: Option<String>,
+    progress: Option<i64>,
+    #[serde(rename = "progressVolumes")]
+    progress_volumes: Option<i64>,
+    #[serde(rename = "updatedAt")]
+    updated_at: Option<i64>,
+    #[serde(rename = "startedAt")]
+    started_at: Option<AniListDate>,
+    #[serde(rename = "completedAt")]
+    completed_at: Option<AniListDate>,
+}
+
+impl From<AniListEntry> for TrackingProgressSnapshot {
+    fn from(entry: AniListEntry) -> Self {
+        TrackingProgressSnapshot {
+            status: entry.status.as_deref().and_then(parse_status),
+            chapter_progress: entry.progress,
+            volume_progress: entry.progress_volumes,
+            updated_at: entry.updated_at,
+            started_at: entry.started_at.and_then(|d| d.to_timestamp()),
+            completed_at: entry.completed_at.and_then(|d| d.to_timestamp()),
+        }
+    }
+}
 
 /// AniList FuzzyDate: `{ year: Int, month: Int, day: Int }`.
 /// Fields are optional — partial dates are common.
@@ -49,17 +88,6 @@ impl Tracker for AnilistTracker {
     }
 
     async fn search(&self, _settings: &Settings, query: &str) -> Result<Vec<TrackingCandidate>> {
-        #[derive(Serialize)]
-        struct GraphQlRequest<'a> {
-            query: &'a str,
-            variables: serde_json::Value,
-        }
-
-        #[derive(Deserialize)]
-        struct GraphQlResponse {
-            data: Option<SearchData>,
-        }
-
         #[derive(Deserialize)]
         struct SearchData {
             #[serde(rename = "Page")]
@@ -110,11 +138,12 @@ impl Tracker for AnilistTracker {
                   }
                 }
             "#,
-            variables: serde_json::json!({ "search": query }),
+            variables: Some(serde_json::json!({ "search": query })),
         };
 
         let client = build_client();
-        let response: GraphQlResponse = post_json(&client, ANILIST_API_URL, &request, None).await?;
+        let response: GraphQlResponse<SearchData> =
+            post_json(&client, ANILIST_API_URL, &request, None).await?;
 
         Ok(response
             .data
@@ -145,17 +174,6 @@ impl Tracker for AnilistTracker {
         settings: &Settings,
         media_id: i64,
     ) -> Result<TrackingProgressSnapshot> {
-        #[derive(Serialize)]
-        struct GraphQlRequest<'a> {
-            query: &'a str,
-            variables: serde_json::Value,
-        }
-
-        #[derive(Deserialize)]
-        struct GraphQlResponse {
-            data: Option<MediaData>,
-        }
-
         #[derive(Deserialize)]
         struct MediaData {
             #[serde(rename = "Media")]
@@ -166,20 +184,6 @@ impl Tracker for AnilistTracker {
         struct MediaWithEntry {
             #[serde(rename = "mediaListEntry")]
             media_list_entry: Option<AniListEntry>,
-        }
-
-        #[derive(Deserialize)]
-        struct AniListEntry {
-            status: Option<String>,
-            progress: Option<i64>,
-            #[serde(rename = "progressVolumes")]
-            progress_volumes: Option<i64>,
-            #[serde(rename = "updatedAt")]
-            updated_at: Option<i64>,
-            #[serde(rename = "startedAt")]
-            started_at: Option<AniListDate>,
-            #[serde(rename = "completedAt")]
-            completed_at: Option<AniListDate>,
         }
 
         let token = require_token(settings)?;
@@ -199,9 +203,9 @@ impl Tracker for AnilistTracker {
                   }
                 }
             "#,
-            variables: serde_json::json!({ "mediaId": media_id }),
+            variables: Some(serde_json::json!({ "mediaId": media_id })),
         };
-        let response: GraphQlResponse =
+        let response: GraphQlResponse<MediaData> =
             post_json(&client, ANILIST_API_URL, &request, Some(token)).await?;
 
         let maybe_entry = response
@@ -210,14 +214,7 @@ impl Tracker for AnilistTracker {
             .and_then(|media| media.media_list_entry);
 
         Ok(maybe_entry
-            .map(|entry| TrackingProgressSnapshot {
-                status: entry.status.as_deref().and_then(parse_status),
-                chapter_progress: entry.progress,
-                volume_progress: entry.progress_volumes,
-                updated_at: entry.updated_at,
-                started_at: entry.started_at.and_then(|d| d.to_timestamp()),
-                completed_at: entry.completed_at.and_then(|d| d.to_timestamp()),
-            })
+            .map(TrackingProgressSnapshot::from)
             .unwrap_or_default())
     }
 
@@ -227,35 +224,10 @@ impl Tracker for AnilistTracker {
         media_id: i64,
         snapshot: &TrackingProgressSnapshot,
     ) -> Result<TrackingProgressSnapshot> {
-        #[derive(Serialize)]
-        struct GraphQlRequest<'a> {
-            query: &'a str,
-            variables: serde_json::Value,
-        }
-
-        #[derive(Deserialize)]
-        struct GraphQlResponse {
-            data: Option<MutationData>,
-        }
-
         #[derive(Deserialize)]
         struct MutationData {
             #[serde(rename = "SaveMediaListEntry")]
             save_media_list_entry: AniListEntry,
-        }
-
-        #[derive(Deserialize)]
-        struct AniListEntry {
-            status: Option<String>,
-            progress: Option<i64>,
-            #[serde(rename = "progressVolumes")]
-            progress_volumes: Option<i64>,
-            #[serde(rename = "updatedAt")]
-            updated_at: Option<i64>,
-            #[serde(rename = "startedAt")]
-            started_at: Option<AniListDate>,
-            #[serde(rename = "completedAt")]
-            completed_at: Option<AniListDate>,
         }
 
         let token = require_token(settings)?;
@@ -287,44 +259,27 @@ impl Tracker for AnilistTracker {
                   }
                 }
             "#,
-            variables: serde_json::json!({
+            variables: Some(serde_json::json!({
                 "mediaId": media_id,
                 "status": snapshot.status.as_ref().map(|status| format_status(*status)),
                 "progress": snapshot.chapter_progress.unwrap_or(0),
                 "progressVolumes": snapshot.volume_progress.unwrap_or(0),
                 "startedAt": snapshot.started_at.and_then(AniListDate::from_timestamp),
                 "completedAt": snapshot.completed_at.and_then(AniListDate::from_timestamp),
-            }),
+            })),
         };
 
-        let response: GraphQlResponse =
+        let response: GraphQlResponse<MutationData> =
             post_json(&client, ANILIST_API_URL, &request, Some(token)).await?;
         let entry = response
             .data
             .context("AniList did not return updated entry data")?
             .save_media_list_entry;
 
-        Ok(TrackingProgressSnapshot {
-            status: entry.status.as_deref().and_then(parse_status),
-            chapter_progress: entry.progress,
-            volume_progress: entry.progress_volumes,
-            updated_at: entry.updated_at,
-            started_at: entry.started_at.and_then(|d| d.to_timestamp()),
-            completed_at: entry.completed_at.and_then(|d| d.to_timestamp()),
-        })
+        Ok(TrackingProgressSnapshot::from(entry))
     }
 
     async fn get_user(&self, settings: &Settings) -> Result<Option<String>> {
-        #[derive(Serialize)]
-        struct GraphQlRequest<'a> {
-            query: &'a str,
-        }
-
-        #[derive(Deserialize)]
-        struct GraphQlResponse {
-            data: Option<ViewerData>,
-        }
-
         #[derive(Deserialize)]
         struct ViewerData {
             #[serde(rename = "Viewer")]
@@ -349,8 +304,9 @@ impl Tracker for AnilistTracker {
                   }
                 }
             "#,
+            variables: None,
         };
-        let response: GraphQlResponse =
+        let response: GraphQlResponse<ViewerData> =
             post_json(&client, ANILIST_API_URL, &request, Some(token)).await?;
 
         Ok(response
@@ -361,12 +317,10 @@ impl Tracker for AnilistTracker {
 }
 
 fn require_token(settings: &Settings) -> Result<&str> {
-    settings
-        .anilist
-        .access_token
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("AniList access token is not configured")
+    require_setting(
+        settings.anilist.access_token.as_deref(),
+        "AniList access token is not configured",
+    )
 }
 
 fn parse_status(status: &str) -> Option<TrackingStatus> {
@@ -409,15 +363,7 @@ mod tests {
 
     #[test]
     fn format_status_roundtrip() {
-        let statuses = [
-            TrackingStatus::Current,
-            TrackingStatus::Completed,
-            TrackingStatus::Paused,
-            TrackingStatus::Dropped,
-            TrackingStatus::Planning,
-            TrackingStatus::Repeating,
-        ];
-        for status in statuses {
+        for status in super::super::TRACKING_STATUSES {
             let formatted = format_status(status);
             assert_eq!(parse_status(formatted), Some(status));
         }

@@ -1,9 +1,7 @@
 mod download_chapter;
-mod download_scanlator_chapters;
-mod download_unread_chapters;
+mod download_chapters;
 mod dto;
-mod refresh_library_chapters;
-mod refresh_library_details;
+mod refresh_library;
 mod routes;
 mod state;
 

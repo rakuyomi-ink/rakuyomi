@@ -4,8 +4,8 @@ use crate::{
     chapter_storage::ChapterStorage,
     database::Database,
     model::{
-        Chapter, ChapterId, MangaId, TrackingProgressSnapshot, TrackingService, TrackingStatus,
-        TrackingSyncDirection, TrackingSyncResult,
+        Chapter, ChapterId, MangaId, TrackingBinding, TrackingProgressSnapshot, TrackingService,
+        TrackingStatus, TrackingSyncDirection, TrackingSyncResult,
     },
     settings::Settings,
     tracking,
@@ -26,51 +26,17 @@ pub async fn sync_manga_tracking(
         let local_snapshot = db.get_local_tracking_progress(manga_id).await?;
 
         for binding in bindings {
-            let result = (async {
-                let local_snapshot =
-                    derive_remote_snapshot(local_snapshot.clone(), binding.total_chapters)?;
-                // Carry dates from the binding so push doesn't overwrite them with null.
-                let local_snapshot = TrackingProgressSnapshot {
-                    started_at: binding.started_at.or(local_snapshot.started_at),
-                    completed_at: binding.completed_at.or(local_snapshot.completed_at),
-                    ..local_snapshot
-                };
-                let remote = tracking::push_progress(settings, &binding, &local_snapshot).await?;
-                db.set_tracking_sync_state(
-                    manga_id,
-                    binding.service,
-                    remote.chapter_progress,
-                    remote.updated_at,
-                    remote.started_at,
-                    remote.completed_at,
-                )
-                .await?;
-                Ok::<_, anyhow::Error>((local_snapshot, remote))
-            })
-            .await;
+            let result =
+                push_binding(db, settings, manga_id, &binding, local_snapshot.clone()).await;
 
             match result {
-                Ok((local_snapshot, remote)) => {
-                    results.push(TrackingSyncResult {
-                        service: binding.service,
-                        direction,
-                        local_progress: local_snapshot.chapter_progress,
-                        remote_progress: remote.chapter_progress,
-                        message: format!("Pushed progress to {}", binding.service.display_name()),
-                    });
-                }
-                Err(e) => {
-                    results.push(TrackingSyncResult {
-                        service: binding.service,
-                        direction,
-                        local_progress: None,
-                        remote_progress: None,
-                        message: format!(
-                            "Failed to push to {}: {e}",
-                            binding.service.display_name()
-                        ),
-                    });
-                }
+                Ok((local_snapshot, remote)) => results.push(sync_result(
+                    binding.service,
+                    direction,
+                    local_snapshot.chapter_progress,
+                    remote.chapter_progress,
+                )),
+                Err(e) => results.push(sync_failure(binding.service, direction, &e)),
             }
         }
 
@@ -84,41 +50,19 @@ pub async fn sync_manga_tracking(
         let result = (async {
             let remote = tracking::fetch_remote_progress(settings, &binding).await?;
             apply_remote_progress(db, manga_id, &chapters, &remote).await?;
-            db.set_tracking_sync_state(
-                manga_id,
-                binding.service,
-                remote.chapter_progress,
-                remote.updated_at,
-                remote.started_at,
-                remote.completed_at,
-            )
-            .await?;
+            write_sync_state(db, manga_id, binding.service, &remote).await?;
             Ok::<_, anyhow::Error>(remote)
         })
         .await;
 
         match result {
-            Ok(remote) => {
-                results.push(TrackingSyncResult {
-                    service: binding.service,
-                    direction,
-                    local_progress: remote.chapter_progress,
-                    remote_progress: remote.chapter_progress,
-                    message: format!("Pulled progress from {}", binding.service.display_name()),
-                });
-            }
-            Err(e) => {
-                results.push(TrackingSyncResult {
-                    service: binding.service,
-                    direction,
-                    local_progress: None,
-                    remote_progress: None,
-                    message: format!(
-                        "Failed to pull from {}: {e}",
-                        binding.service.display_name()
-                    ),
-                });
-            }
+            Ok(remote) => results.push(sync_result(
+                binding.service,
+                direction,
+                remote.chapter_progress,
+                remote.chapter_progress,
+            )),
+            Err(e) => results.push(sync_failure(binding.service, direction, &e)),
         }
     }
 
@@ -138,35 +82,95 @@ pub async fn sync_manga_tracking_push(
     let local_snapshot = db.get_local_tracking_progress(manga_id).await?;
     let mut results = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let local_snapshot =
-            derive_remote_snapshot(local_snapshot.clone(), binding.total_chapters)?;
-        // Carry dates from the binding so push doesn't overwrite them with null.
-        let local_snapshot = TrackingProgressSnapshot {
-            started_at: binding.started_at.or(local_snapshot.started_at),
-            completed_at: binding.completed_at.or(local_snapshot.completed_at),
-            ..local_snapshot
-        };
-        let remote = tracking::push_progress(settings, &binding, &local_snapshot).await?;
-        db.set_tracking_sync_state(
-            manga_id,
-            binding.service,
-            remote.chapter_progress,
-            remote.updated_at,
-            remote.started_at,
-            remote.completed_at,
-        )
-        .await?;
+        let (local_snapshot, remote) =
+            push_binding(db, settings, manga_id, &binding, local_snapshot.clone()).await?;
 
-        results.push(TrackingSyncResult {
-            service: binding.service,
-            direction: TrackingSyncDirection::Push,
-            local_progress: local_snapshot.chapter_progress,
-            remote_progress: remote.chapter_progress,
-            message: format!("Pushed progress to {}", binding.service.display_name()),
-        });
+        results.push(sync_result(
+            binding.service,
+            TrackingSyncDirection::Push,
+            local_snapshot.chapter_progress,
+            remote.chapter_progress,
+        ));
     }
 
     Ok(results)
+}
+
+async fn push_binding(
+    db: &Database,
+    settings: &mut Settings,
+    manga_id: &MangaId,
+    binding: &TrackingBinding,
+    local_snapshot: TrackingProgressSnapshot,
+) -> Result<(TrackingProgressSnapshot, TrackingProgressSnapshot)> {
+    let local_snapshot = derive_remote_snapshot(local_snapshot, binding.total_chapters)?;
+    // Carry dates from the binding so push doesn't overwrite them with null.
+    let local_snapshot = TrackingProgressSnapshot {
+        started_at: binding.started_at.or(local_snapshot.started_at),
+        completed_at: binding.completed_at.or(local_snapshot.completed_at),
+        ..local_snapshot
+    };
+    let remote = tracking::push_progress(settings, binding, &local_snapshot).await?;
+    write_sync_state(db, manga_id, binding.service, &remote).await?;
+    Ok((local_snapshot, remote))
+}
+
+async fn write_sync_state(
+    db: &Database,
+    manga_id: &MangaId,
+    service: TrackingService,
+    snapshot: &TrackingProgressSnapshot,
+) -> Result<()> {
+    db.set_tracking_sync_state(
+        manga_id,
+        service,
+        snapshot.chapter_progress,
+        snapshot.updated_at,
+        snapshot.started_at,
+        snapshot.completed_at,
+    )
+    .await
+}
+
+fn sync_result(
+    service: TrackingService,
+    direction: TrackingSyncDirection,
+    local_progress: Option<i64>,
+    remote_progress: Option<i64>,
+) -> TrackingSyncResult {
+    let message = match direction {
+        TrackingSyncDirection::Push => format!("Pushed progress to {}", service.display_name()),
+        TrackingSyncDirection::Pull => format!("Pulled progress from {}", service.display_name()),
+    };
+    TrackingSyncResult {
+        service,
+        direction,
+        local_progress,
+        remote_progress,
+        message,
+    }
+}
+
+fn sync_failure(
+    service: TrackingService,
+    direction: TrackingSyncDirection,
+    error: &anyhow::Error,
+) -> TrackingSyncResult {
+    let message = match direction {
+        TrackingSyncDirection::Push => {
+            format!("Failed to push to {}: {error}", service.display_name())
+        }
+        TrackingSyncDirection::Pull => {
+            format!("Failed to pull from {}: {error}", service.display_name())
+        }
+    };
+    TrackingSyncResult {
+        service,
+        direction,
+        local_progress: None,
+        remote_progress: None,
+        message,
+    }
 }
 
 /// Pulls the tracker's progress after a link, then pushes the local one when it
@@ -200,15 +204,7 @@ pub async fn sync_manga_tracking_after_link(
         remote
     };
 
-    db.set_tracking_sync_state(
-        manga_id,
-        service,
-        remote.chapter_progress,
-        remote.updated_at,
-        remote.started_at,
-        remote.completed_at,
-    )
-    .await?;
+    write_sync_state(db, manga_id, service, &remote).await?;
 
     if local_is_ahead(local.chapter_progress, remote.chapter_progress) {
         // Built by hand: the generic push path cannot see the remote's volume
@@ -235,31 +231,21 @@ pub async fn sync_manga_tracking_after_link(
             push_snapshot.completed_at = Some(chrono::Utc::now().timestamp());
         }
         let returned = tracking::push_progress(settings, &binding, &push_snapshot).await?;
-        db.set_tracking_sync_state(
-            manga_id,
+        write_sync_state(db, manga_id, service, &returned).await?;
+        return Ok(vec![sync_result(
             service,
+            TrackingSyncDirection::Push,
+            push_snapshot.chapter_progress,
             returned.chapter_progress,
-            returned.updated_at,
-            returned.started_at,
-            returned.completed_at,
-        )
-        .await?;
-        return Ok(vec![TrackingSyncResult {
-            service,
-            direction: TrackingSyncDirection::Push,
-            local_progress: push_snapshot.chapter_progress,
-            remote_progress: returned.chapter_progress,
-            message: format!("Pushed progress to {}", service.display_name()),
-        }]);
+        )]);
     }
 
-    Ok(vec![TrackingSyncResult {
+    Ok(vec![sync_result(
         service,
-        direction: TrackingSyncDirection::Pull,
-        local_progress: remote.chapter_progress,
-        remote_progress: remote.chapter_progress,
-        message: format!("Pulled progress from {}", service.display_name()),
-    }])
+        TrackingSyncDirection::Pull,
+        remote.chapter_progress,
+        remote.chapter_progress,
+    )])
 }
 
 /// Returns true when the local chapter progress is strictly ahead of the remote one.

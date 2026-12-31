@@ -1,8 +1,3 @@
-// Globals injected by the Rust side (backend/shared/src/source/lnreader/runtime.rs)
-// before this script is evaluated, plus the synchronous host functions.
-//
-// The script is evaluated once per source worker inside the embedded JS engine
-// (quickjs via rquickjs), in global scope. Everything here is provided by Rust.
 
 declare const RAKUYOMI_PLUGIN_ID: string;
 declare const RAKUYOMI_PLUGIN_SITE: string;
@@ -22,6 +17,5 @@ declare function __rakuyomiStorageRemove(key: string): void;
 declare function __rakuyomiStorageClear(): void;
 declare function __rakuyomiStorageKeys(): string;
 
-// Native base64 helpers provided by the Rust host (runtime.rs); no JS shim.
 declare function atob(data: string): string;
 declare function btoa(data: string): string;

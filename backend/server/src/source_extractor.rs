@@ -28,10 +28,6 @@ impl FromRequestParts<State> for SourceExtractor {
             .get_by_id(&SourceId::new(source_id))
             .ok_or(AppError::SourceNotFound)?;
 
-        // FIXME this relies upon the `Source` being an `Arc` internally in
-        // order to keep things performant.
-        // If it wasn't, this would be pretty wasteful... and overall this is
-        // pretty bad
         Ok(Self(source.clone()))
     }
 }

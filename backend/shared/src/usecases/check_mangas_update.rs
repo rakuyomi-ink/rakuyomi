@@ -17,7 +17,7 @@ use crate::{
     usecases::{refresh_manga_chapters, refresh_manga_details},
 };
 
-const MIN_UPDATE_INTERVAL: i64 = 3 * 3600; // 3 hours in seconds
+const MIN_UPDATE_INTERVAL: i64 = 3 * 3600;
 
 pub async fn check_mangas_update(
     token: &CancellationToken,
@@ -156,7 +156,6 @@ fn compute_new_chapters(
         .collect()
 }
 
-// ===== cron =====
 static CRON_RUNNING: Lazy<AtomicBool> = Lazy::new(|| AtomicBool::new(false));
 
 pub async fn run_manga_cron(

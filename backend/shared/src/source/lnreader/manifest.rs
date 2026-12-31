@@ -5,6 +5,7 @@ use crate::source::{
     model::SettingDefinition,
     {SourceConfig, SourceInfo, SourceManifest},
 };
+use crate::util::json_string_array;
 
 /// Parsed `props` of an LNReader plugin.
 #[derive(Debug, Clone, Default)]
@@ -128,10 +129,6 @@ pub fn manifest_from_props(
 
 /// Converts the plugin `filters` / `pluginSettings` objects into RakuYomi
 /// setting definitions, so the existing settings UI can display them.
-///
-/// The `from_filters` flag controls whether the plugin's filters (which are
-/// also used to filter the popular novels list) or the plugin's own settings
-/// are converted. The shapes are identical, so the conversion is shared.
 pub fn setting_definitions(value: &Value) -> Result<Vec<SettingDefinition>> {
     let Value::Object(map) = value else {
         return Ok(Vec::new());
@@ -194,16 +191,7 @@ fn definition(key: &str, item: &Value) -> Result<SettingDefinition> {
             Ok(SettingDefinition::MultiSelect {
                 title: label.to_string(),
                 key: key.to_string(),
-                default: item
-                    .get("value")
-                    .and_then(Value::as_array)
-                    .map(|v| {
-                        v.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| s.to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                default: json_string_array(item, "value").unwrap_or_default(),
                 values: option_values(item),
                 titles: option_titles(item),
             })
@@ -229,19 +217,11 @@ fn option_values(item: &Value) -> Vec<String> {
                 .collect();
         }
     }
-    if let Some(keys) = item.get("keys").and_then(Value::as_array) {
-        return keys
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|s| s.to_string())
-            .collect();
+    if let Some(keys) = json_string_array(item, "keys") {
+        return keys;
     }
-    if let Some(values) = item.get("values").and_then(Value::as_array) {
-        return values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|s| s.to_string())
-            .collect();
+    if let Some(values) = json_string_array(item, "values") {
+        return values;
     }
     Vec::new()
 }

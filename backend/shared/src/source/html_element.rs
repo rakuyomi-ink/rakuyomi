@@ -137,30 +137,6 @@ impl HTMLElement {
             .collect::<Vec<_>>()
             .into()
     }
-    // pub fn next_siblings(&self, store: &mut WasmStore) -> Option<Vec<Self>> {
-    //     let mut node = self.node_ref(store)?;
-
-    //     let mut elements: Vec<Self> = Vec::new();
-
-    //     while let Some(current) = node.next_element_sibling() {
-    //         elements.push(self.to_element(current.id));
-    //         node = current;
-    //     }
-
-    //     elements.into()
-    // }
-    // pub fn prev_siblings(&self, store: &mut WasmStore) -> Option<Vec<Self>> {
-    //     let mut node = self.node_ref(store)?;
-
-    //     let mut elements: Vec<Self> = Vec::new();
-
-    //     while let Some(current) = node.prev_element_sibling() {
-    //         elements.push(self.to_element(current.id));
-    //         node = current;
-    //     }
-
-    //     elements.into()
-    // }
     pub fn siblings(&self, store: &mut WasmStore) -> Option<Vec<Self>> {
         let document = store.get_html(self.document)?;
 
@@ -247,18 +223,6 @@ impl HTMLElement {
 
     pub fn data(&self, store: &mut WasmStore) -> Option<String> {
         let node = self.node_ref(store)?;
-
-        // let mut result = String::new();
-
-        // for child in  node.children() {
-        //     if child.is_text() {
-        //         result.push_str(child.text().to_string())
-        //     }
-        // }
-
-        // result
-
-        // equal
 
         node.immediate_text().to_string().into()
     }

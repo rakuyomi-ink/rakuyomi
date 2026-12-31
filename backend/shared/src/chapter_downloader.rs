@@ -171,7 +171,9 @@ pub async fn ensure_chapter_is_in_storage(
 
     // If we succeeded downloading all the chapter pages, persist our temporary
     // file into the chapter storage definitively.
-    chapter_storage
+    // Use the path `persist_chapter` actually wrote to: the storage path can
+    // change while the pages download, and `output_path` was captured before.
+    let persisted_path = chapter_storage
         .persist_chapter(&chapter.id, is_novel, temporary_file, &errors, use_ram)
         .await
         .with_context(|| {
@@ -182,7 +184,7 @@ pub async fn ensure_chapter_is_in_storage(
         })
         .map_err(Error::Other)?;
 
-    Ok((output_path, errors))
+    Ok((persisted_path, errors))
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -202,8 +204,8 @@ fn zip_comment(chapter_id: &ChapterId) -> String {
     .to_string()
 }
 
-/// `epub-builder` 0.8.3 has no hook to set a ZIP comment, and the frontend
-/// reads it back (`Shared:getOrigin`) to recognise the chapter exports it wrote.
+/// `epub-builder` 0.8.3 has no hook to set a ZIP comment, so write the
+/// chapter identity into the EOCD record directly.
 fn set_zip_comment(file: &mut std::fs::File, comment: &[u8]) -> anyhow::Result<()> {
     const EOCD_SIGNATURE: [u8; 4] = [b'P', b'K', 0x05, 0x06];
     const CENTRAL_DIR_SIGNATURE: [u8; 4] = [b'P', b'K', 0x01, 0x02];
@@ -343,6 +345,9 @@ where
                     async move {
                         let page_index = page.index;
                         let page_url = page.image_url.clone();
+                        if cancel_token.is_cancelled() {
+                            return;
+                        }
 
                         match async {
                             let image_url = page.image_url.ok_or(anyhow!("page has no image URL"))?;
@@ -531,19 +536,11 @@ where
                                                         image.width, image.height, &image.data,
                                                     ) {
                                                         Ok(rgb_pixels) => {
-                                                            let mut comp = mozjpeg::Compress::new(
-                                                                mozjpeg::ColorSpace::JCS_RGB,
-                                                            );
-                                                            comp.set_size(
-                                                                image.width as usize,
-                                                                image.height as usize,
-                                                            );
-                                                            comp.set_fastest_defaults();
-
-                                                            let mut comp = comp.start_compress(Vec::new())?;
-                                                            comp.write_scanlines(&rgb_pixels)?;
-
-                                                            Ok(comp.finish()?)
+                                                            crate::source::decode_image::encode_rgb_to_jpeg(
+                                                                image.width as u32,
+                                                                image.height as u32,
+                                                                &rgb_pixels,
+                                                            )
                                                         }
                                                         Err(e) => {
                                                             eprintln!("failed to convert ARGB to RGB: {e}");
@@ -757,7 +754,6 @@ where
         epub.set_title(book_name);
 
         let mut index_image = 0;
-        // epub.inline_toc().set_toc_name("Map");
 
         if let Some(cursor) = cover_img {
             epub.add_cover_image("cover.jpg", Cursor::new(cursor), "image/jpeg")?;

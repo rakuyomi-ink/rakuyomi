@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug, Clone)]
@@ -61,7 +59,3 @@ pub fn get_build_info() -> Option<BuildInfo> {
 }
 
 pub const DEFAULT_SETTINGS_JSON: &str = include_str!("../assets/default-settings.json");
-
-pub fn default_home_path() -> PathBuf {
-    PathBuf::from(".")
-}

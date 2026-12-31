@@ -3,6 +3,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
 use crate::source::model::Page;
+use crate::util::parse_iso8601_timestamp;
 
 /// Returns an error if the JSON value does not have the given field.
 fn get<'a>(value: &'a Value, key: &str) -> Result<&'a Value> {
@@ -28,14 +29,6 @@ fn as_f64(value: &Value, key: &str) -> Result<Option<f64>> {
             .ok_or_else(|| anyhow!("field `{}` is not a number", key)),
         Some(other) => bail!("field `{}` is not a number: {}", key, other),
     }
-}
-
-fn parse_timestamp(s: &str) -> Option<i64> {
-    // ISO 8601 (e.g. `2017-10-02T05:48:45.000Z`)
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return Some(dt.timestamp());
-    }
-    None
 }
 
 /// Converts the JSON array produced by the JS runtime (`search` / `popular`
@@ -137,7 +130,8 @@ pub fn chapters(value: &Value) -> Result<Vec<Chapter>> {
                 title: Some(title),
                 chapter_number: as_f64(item, "chapterNumber")?.map(|n| n as f32),
                 volume_number: None,
-                date_uploaded: as_string(item, "releaseTime")?.and_then(|s| parse_timestamp(&s)),
+                date_uploaded: as_string(item, "releaseTime")?
+                    .and_then(|s| parse_iso8601_timestamp(&s)),
                 scanlators: as_string(item, "scanlator")?
                     .filter(|s| !s.is_empty())
                     .map(|s| s.split(',').map(|p| p.trim().to_string()).collect()),

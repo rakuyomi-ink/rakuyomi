@@ -23,7 +23,6 @@ impl std::fmt::Debug for SourceSettings {
             .field("source_id", &self.source_id)
             .field("defaults", &self.defaults)
             .field("stored", &self.stored)
-            // SourceManager はデバッグ対象外（内部状態が重すぎる）
             .field("arc_manager", &"<SourceManager>")
             .finish()
     }
@@ -99,7 +98,6 @@ impl SourceSettings {
         Ok(())
     }
 }
-// only pub use in aidoku android
 pub fn default_values_for_definition(
     setting_definition: &SettingDefinition,
 ) -> HashMap<String, SourceSettingValue> {
@@ -130,7 +128,6 @@ pub fn default_values_for_definition(
         SettingDefinition::Switch { key, default, .. } => {
             HashMap::from([(key.clone(), SourceSettingValue::Bool(*default))])
         }
-        // FIXME use `if let` guard when they become stable
         SettingDefinition::Text { key, default, .. } if default.is_some() => HashMap::from([(
             key.clone(),
             SourceSettingValue::String(default.clone().unwrap()),

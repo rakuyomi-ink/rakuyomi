@@ -20,11 +20,9 @@ use std::{
     sync::Arc,
 };
 
-use shared::{
-    settings::Settings,
-    source::{Source, SourceBackend},
-    source_manager::SourceManager,
-};
+mod common;
+
+use shared::{settings::Settings, source::Source, source_manager::SourceManager};
 use tempfile::TempDir;
 use url::Url;
 
@@ -101,15 +99,13 @@ async fn process_page_image_flag_mirrors_wasm_exports_after_lazy_boot() {
     // Boot the engine and run the export detection.
     boot(&source).await;
 
-    let inner = match &source.backend {
-        SourceBackend::Aidoku(backend) => backend.lock().unwrap_or_else(|e| e.into_inner()),
-        _ => panic!("expected an aidoku backend"),
-    };
-    assert!(
-        inner.features.process_page_image(),
-        "inner BlockingSource must detect the process_page_image export after boot"
-    );
-    drop(inner);
+    {
+        let inner = common::aidoku_backend(&source);
+        assert!(
+            inner.features.process_page_image(),
+            "inner BlockingSource must detect the process_page_image export after boot"
+        );
+    }
     assert!(
         source.features.process_page_image(),
         "outer Source::features must mirror the inner detection after lazy boot \
@@ -121,14 +117,12 @@ async fn process_page_image_flag_mirrors_wasm_exports_after_lazy_boot() {
     let (source, _dir) = setup(WAT_WITHOUT_PROCESS_PAGE_IMAGE, "without-export");
     boot(&source).await;
 
-    let inner = match &source.backend {
-        SourceBackend::Aidoku(backend) => backend.lock().unwrap_or_else(|e| e.into_inner()),
-        _ => panic!("expected an aidoku backend"),
-    };
-    assert!(
-        !inner.features.process_page_image(),
-        "module without the export must keep the flag false"
-    );
-    drop(inner);
+    {
+        let inner = common::aidoku_backend(&source);
+        assert!(
+            !inner.features.process_page_image(),
+            "module without the export must keep the flag false"
+        );
+    }
     assert!(!source.features.process_page_image());
 }

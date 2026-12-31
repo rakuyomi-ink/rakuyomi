@@ -276,14 +276,7 @@ impl MangaBakaTracker {
             .await?
             .error_for_status()?;
 
-        #[derive(Deserialize)]
-        struct TokenResponse {
-            access_token: String,
-            refresh_token: Option<String>,
-        }
-
-        let tokens: TokenResponse = response.json().await?;
-        Ok((tokens.access_token, tokens.refresh_token))
+        super::parse_token_response(response).await
     }
 }
 
@@ -390,15 +383,7 @@ mod tests {
 
     #[test]
     fn format_status_roundtrip() {
-        let statuses = [
-            TrackingStatus::Current,
-            TrackingStatus::Completed,
-            TrackingStatus::Paused,
-            TrackingStatus::Dropped,
-            TrackingStatus::Planning,
-            TrackingStatus::Repeating,
-        ];
-        for status in statuses {
+        for status in super::super::TRACKING_STATUSES {
             let formatted = format_status(status);
             assert_eq!(parse_status(formatted), Some(status));
         }

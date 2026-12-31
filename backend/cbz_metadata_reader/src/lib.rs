@@ -89,16 +89,14 @@ fn transform_from_comic_info_xml(comic_info: ComicInfo) -> KoReaderMetadata {
 
     // Combine writer, penciller, inker as authors
     let mut authors = Vec::new();
-    if !comic_info.writer.is_empty() {
-        authors.push(comic_info.writer);
-    }
-
-    if !comic_info.penciller.is_empty() && !authors.contains(&comic_info.penciller) {
-        authors.push(comic_info.penciller);
-    }
-
-    if !comic_info.inker.is_empty() && !authors.contains(&comic_info.inker) {
-        authors.push(comic_info.inker);
+    for author in [
+        comic_info.writer.as_str(),
+        comic_info.penciller.as_str(),
+        comic_info.inker.as_str(),
+    ] {
+        if !author.is_empty() && !authors.contains(&author) {
+            authors.push(author);
+        }
     }
 
     if !authors.is_empty() {

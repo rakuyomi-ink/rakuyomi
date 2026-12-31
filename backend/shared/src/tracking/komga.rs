@@ -7,7 +7,7 @@ use crate::{
     settings::Settings,
 };
 
-use super::{build_client, get_json, Tracker};
+use super::{build_client, get_json, infer_status, require_setting, with_basic_auth, Tracker};
 
 pub struct KomgaTracker;
 
@@ -24,12 +24,10 @@ impl Tracker for KomgaTracker {
         }
 
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         #[allow(non_snake_case)]
         struct SeriesNode {
             id: String,
             name: String,
-            #[serde(default)]
             booksCount: Option<i64>,
         }
 
@@ -37,12 +35,7 @@ impl Tracker for KomgaTracker {
         let api_key = require_api_key(settings)?;
         let client = build_client();
 
-        let mut request = client.get(format!("{base_url}/api/v1/series"));
-        if let Some((user, pass)) = api_key.split_once(':') {
-            request = request.basic_auth(user, Some(pass));
-        } else {
-            request = request.basic_auth(api_key, None::<&str>);
-        }
+        let request = with_basic_auth(client.get(format!("{base_url}/api/v1/series")), api_key);
         let request = request
             .query(&[("search", query)])
             .query(&[("search", query)]);
@@ -73,32 +66,25 @@ impl Tracker for KomgaTracker {
         let api_key = require_api_key(settings)?;
         let client = build_client();
 
-        // Use Tachiyomi compatibility endpoint for chapter-level progress
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         #[allow(non_snake_case)]
         struct TachiyomiProgress {
             booksCount: Option<i64>,
             booksReadCount: Option<i64>,
-            lastReadContinuousNumberSort: Option<f64>,
         }
 
         let series_id = media_id_to_string(media_id);
 
-        let mut request = client.get(format!(
-            "{base_url}/api/v2/series/{series_id}/read-progress/tachiyomi"
-        ));
-        if let Some((user, pass)) = api_key.split_once(':') {
-            request = request.basic_auth(user, Some(pass));
-        } else {
-            request = request.basic_auth(api_key, None::<&str>);
-        }
+        let request = with_basic_auth(
+            client.get(format!(
+                "{base_url}/api/v2/series/{series_id}/read-progress/tachiyomi"
+            )),
+            api_key,
+        );
 
         let response = request.send().await?;
 
-        // If 404, no reading progress yet
         if response.status() == 404 {
-            // Fallback: get readStatus from series endpoint
             return self
                 .fetch_status_only(base_url, api_key, &client, &series_id)
                 .await;
@@ -113,16 +99,7 @@ impl Tracker for KomgaTracker {
         let total = progress.booksCount.unwrap_or(0);
         let read = progress.booksReadCount.unwrap_or(0);
 
-        // Derive status from read progress
-        let status = if total == 0 {
-            None
-        } else if read == total {
-            Some(TrackingStatus::Completed)
-        } else if read > 0 {
-            Some(TrackingStatus::Current)
-        } else {
-            Some(TrackingStatus::Planning)
-        };
+        let status = infer_status(read, total);
 
         Ok(TrackingProgressSnapshot {
             status,
@@ -146,15 +123,12 @@ impl Tracker for KomgaTracker {
         let series_id = media_id_to_string(media_id);
 
         if let Some(status) = snapshot.status {
-            // Always sync readStatus metadata on the series
             let status_str = format_status(status);
-            let mut request = client.patch(format!("{base_url}/api/v1/series/{series_id}"));
-            if let Some((user, pass)) = api_key.split_once(':') {
-                request = request.basic_auth(user, Some(pass));
-            } else {
-                request = request.basic_auth(api_key, None::<&str>);
-            }
-            let request = request.json(&serde_json::json!({
+            let request = with_basic_auth(
+                client.patch(format!("{base_url}/api/v1/series/{series_id}")),
+                api_key,
+            )
+            .json(&serde_json::json!({
                 "readStatus": status_str,
             }));
             request.send().await?.error_for_status()?;
@@ -178,12 +152,10 @@ impl KomgaTracker {
             readStatus: Option<String>,
         }
 
-        let mut request = client.get(format!("{base_url}/api/v1/series/{series_id}"));
-        if let Some((user, pass)) = api_key.split_once(':') {
-            request = request.basic_auth(user, Some(pass));
-        } else {
-            request = request.basic_auth(api_key, None::<&str>);
-        }
+        let request = with_basic_auth(
+            client.get(format!("{base_url}/api/v1/series/{series_id}")),
+            api_key,
+        );
 
         let response: SeriesDetail =
             get_json(request, "failed to decode Komga series details").await?;
@@ -200,21 +172,14 @@ impl KomgaTracker {
 }
 
 fn require_url(settings: &Settings) -> Result<&str> {
-    settings
-        .komga
-        .url
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("Komga URL is not configured")
+    require_setting(settings.komga.url.as_deref(), "Komga URL is not configured")
 }
 
 fn require_api_key(settings: &Settings) -> Result<&str> {
-    settings
-        .komga
-        .api_key
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("Komga API key is not configured")
+    require_setting(
+        settings.komga.api_key.as_deref(),
+        "Komga API key is not configured",
+    )
 }
 
 fn media_id_to_string(media_id: i64) -> String {

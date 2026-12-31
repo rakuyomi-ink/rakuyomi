@@ -13,7 +13,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::UNIX_EPOCH,
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -28,6 +27,7 @@ use crate::{
     settings::SourceSettingValue,
     source::{
         model::{Manga, Page, SettingDefinition},
+        probe_cache,
         source_settings::SourceSettings,
         SourceConfig, SourceFeatures, SourceInfo, SourceManifest,
     },
@@ -61,13 +61,20 @@ struct ProbeCache {
     props_json: String,
 }
 
+fn site_url(site: &str, path: &str) -> Option<Url> {
+    if let Ok(url) = Url::parse(path) {
+        return Some(url);
+    }
+    Url::parse(&format!(
+        "{}/{}",
+        site.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    ))
+    .ok()
+}
+
 fn probe_cache_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    let stem = name.strip_suffix(LNREADER_FILE_SUFFIX).unwrap_or(name);
-    path.with_file_name(format!("{stem}{LNREADER_PROBE_SUFFIX}"))
+    probe_cache::path(path, &[LNREADER_FILE_SUFFIX], LNREADER_PROBE_SUFFIX)
 }
 
 /// Returns the cached `props` JSON when it matches the plugin fingerprint.
@@ -86,12 +93,7 @@ fn write_probe_cache(path: &Path, plugin_len: u64, plugin_mtime_ns: u128, props_
         plugin_mtime_ns,
         props_json: props_json.to_string(),
     };
-    let result = serde_json::to_vec(&cache)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| fs::write(probe_cache_path(path), bytes).map_err(anyhow::Error::from));
-    if let Err(err) = result {
-        log::warn!("failed to write probe cache for {}: {err}", path.display());
-    }
+    probe_cache::write(path, &probe_cache_path(path), &cache);
 }
 
 /// A single LNReader plugin exposed through the RakuYomi source API.
@@ -188,14 +190,7 @@ impl LnReaderSource {
             .cloned()
             .unwrap_or_default();
 
-        let metadata = fs::metadata(path)
-            .with_context(|| format!("failed to stat plugin file {}", path.display()))?;
-        let plugin_len = metadata.len();
-        let plugin_mtime_ns = metadata
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
+        let (plugin_len, plugin_mtime_ns) = probe_cache::fingerprint(path, "plugin file")?;
         let usage = ResourceRegistry::default();
         let probe =
             match plugin_mtime_ns.and_then(|mtime| read_probe_cache(path, plugin_len, mtime)) {
@@ -318,12 +313,7 @@ impl LnReaderSource {
     /// mid-probe the lock is contended, so `try_lock` yields the placeholder
     /// instead of blocking the caller.
     fn probed(&self) -> Option<Arc<ProbedLnReader>> {
-        self.probe
-            .try_lock()
-            .ok()?
-            .as_ref()
-            .and_then(|outcome| outcome.as_ref().ok())
-            .cloned()
+        probe_cache::cached_probe(&self.probe)
     }
 
     /// The source manifest: the probed one once available, a placeholder
@@ -346,32 +336,15 @@ impl LnReaderSource {
     /// cache and builds the full probed state. The outcome is cached, so a
     /// plugin that fails to probe errors fast on every later call.
     pub(crate) fn ensure_probed(&self) -> Result<Arc<ProbedLnReader>> {
-        let mut guard = self.probe.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone().map_err(|error| anyhow!("{error}"));
-        }
-        let outcome = self
-            .run_probe()
-            .map(Arc::new)
-            .map_err(|error| format!("{error:#}"));
-        if let Err(error) = &outcome {
-            log::warn!("failed to probe LNReader plugin {}: {error}", self.id);
-        }
-        *guard = Some(outcome.clone());
-        outcome.map_err(|error| anyhow!("{error}"))
+        probe_cache::ensure_probed(&self.probe, &format!("LNReader plugin {}", self.id), || {
+            self.run_probe()
+        })
     }
 
     /// Evaluates the plugin `props` (or reads them from the probe cache) and
     /// builds the probed state from the result.
     fn run_probe(&self) -> Result<ProbedLnReader> {
-        let metadata = fs::metadata(&self.path)
-            .with_context(|| format!("failed to stat plugin file {}", self.path.display()))?;
-        let plugin_len = metadata.len();
-        let plugin_mtime_ns = metadata
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
+        let (plugin_len, plugin_mtime_ns) = probe_cache::fingerprint(&self.path, "plugin file")?;
         let props_json = match plugin_mtime_ns
             .and_then(|mtime| read_probe_cache(&self.path, plugin_len, mtime))
         {
@@ -408,15 +381,7 @@ impl LnReaderSource {
 
     /// Reads the `source_of_source` from the sidecar meta file, if any.
     fn read_source_of_source(path: &Path) -> Result<Option<String>> {
-        let meta_path = crate::source::BlockingSource::meta_source_path(path)?;
-        if !meta_path.exists() {
-            return Ok(None);
-        }
-        let meta: crate::source::SourceMeta = serde_json::from_str(
-            &fs::read_to_string(&meta_path)
-                .with_context(|| format!("failed to read meta file {:?}", meta_path))?,
-        )?;
-        Ok(meta.source_of_source)
+        Ok(probe_cache::read_meta(path)?.and_then(|meta| meta.source_of_source))
     }
 
     /// Builds the `pluginId_DB_key` storage entries from the plugin settings.
@@ -488,14 +453,16 @@ impl LnReaderSource {
     }
 
     /// Resolves a path to an absolute URL the way the app does
-    /// (`resolveUrl`, falling back to `site + path`).
+    /// (`resolveUrl`, falling back to the path on the site).
     fn resolve_url(&self, state: &ProbedLnReader, path: &str, is_novel: bool) -> Option<Url> {
         let out = Self::invoke_with(state, "resolveUrl", &json!([path, is_novel]))
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{}{}", state.props.site, path));
-        Url::parse(&out).ok()
+            .filter(|s| !s.is_empty());
+        match out {
+            Some(out) => Url::parse(&out).ok(),
+            None => site_url(&state.props.site, path),
+        }
     }
 
     /// Resolves a manga cover URL. Absolute URLs are kept as-is; relative
@@ -506,10 +473,7 @@ impl LnReaderSource {
         if Url::parse(&cover).is_ok() {
             return Some(cover);
         }
-        let path = cover.trim_start_matches('/');
-        Url::parse(&format!("{}{}", state.props.site, path))
-            .ok()
-            .map(|u| u.to_string())
+        site_url(&state.props.site, &cover).map(|u| u.to_string())
     }
 
     /// Converts a plugin manga, resolving its cover URL.
@@ -592,12 +556,12 @@ impl LnReaderSource {
         // Resolve each chapter path to an absolute URL; the downloader uses it
         // as the base URL for the images inside the chapter HTML. This mirrors
         // the app's `chapterPathToUrl`: `resolveUrl` when the plugin defines
-        // it, `site + path` otherwise.
+        // it, the path on the site otherwise.
         for chapter in out.iter_mut() {
             let url = if state.props.has_resolve_url {
                 self.resolve_url(&state, &chapter.key, false)
             } else {
-                Url::parse(&format!("{}{}", state.props.site, chapter.key)).ok()
+                site_url(&state.props.site, &chapter.key)
             };
             chapter.url = url.map(|u| u.to_string());
         }
@@ -638,51 +602,28 @@ impl LnReaderSource {
             .and_then(|init| init.method.as_deref())
             .and_then(|m| Method::from_bytes(m.as_bytes()).ok())
             .unwrap_or(Method::GET);
-        let mut builder = crate::tls::client_builder()
-            .build()
-            .context("failed to build HTTP client")?
-            .request(method, url.clone());
+        let mut request = Request::new(method, url.clone());
 
         if let Some(init) = init {
-            let mut headers = HeaderMap::new();
             for (key, value) in &init.headers {
                 if let (Ok(name), Ok(v)) = (
                     reqwest::header::HeaderName::from_bytes(key.as_bytes()),
                     reqwest::header::HeaderValue::from_str(value),
                 ) {
-                    headers.insert(name, v);
+                    request.headers_mut().insert(name, v);
                 }
             }
-            builder = builder.headers(headers);
             if let Some(body) = &init.body {
-                builder = builder.body(body.clone());
+                *request.body_mut() = Some(body.clone().into());
             }
         }
-
-        let mut request = builder
-            .build()
-            .with_context(|| format!("failed to build image request for {}", url))?;
 
         // Apply the same per-domain user-agent / cookie overrides as the
         // plugin runtime, so cookie-synced sessions reach image hosts too
         // (issue #338). Cookies are only applied for https image URLs; the
         // User-Agent override is unconditional.
-        let (override_ua, cookie_value) =
-            crate::cookie_store::get_user_agent_and_cookie_header_for_url(request.url());
-        if let Some(ua) = override_ua {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&ua) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::USER_AGENT, header);
-            }
-        }
-        if let Some(cookies) = cookie_value {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&cookies) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::COOKIE, header);
-            }
-        }
+        let request_url = request.url().clone();
+        let _ = crate::cookie_store::apply_request_overrides(&request_url, request.headers_mut());
 
         Ok(request)
     }
@@ -763,10 +704,6 @@ impl LnReaderSource {
         if !needs_chapters {
             manga.chapters = None;
         }
-        // if needs_chapters {
-        //     let novel = self.invoke("novel", json!([manga.key]))?;
-        //     manga.chapters = Some(chapters(novel.get("chapters").unwrap_or(&Value::Null))?);
-        // }
         Ok(manga)
     }
 
@@ -814,6 +751,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn site_url_joins_with_one_slash() {
+        let expected = "https://novelarchive.cc/api/novels/1.jpg";
+        for (site, path) in [
+            ("https://novelarchive.cc", "/api/novels/1.jpg"),
+            ("https://novelarchive.cc", "api/novels/1.jpg"),
+            ("https://novelarchive.cc/", "/api/novels/1.jpg"),
+            ("https://novelarchive.cc/", "api/novels/1.jpg"),
+        ] {
+            assert_eq!(
+                site_url(site, path).unwrap().as_str(),
+                expected,
+                "{site} + {path}"
+            );
+        }
+        assert_eq!(
+            site_url("https://a.example", "https://cdn.example/c.jpg")
+                .unwrap()
+                .as_str(),
+            "https://cdn.example/c.jpg"
+        );
+    }
+
+    #[test]
     fn test_probe_cache_path_uses_lnreader_suffix() {
         let path = Path::new("/tmp/mangapill.lnreader.js");
         assert_eq!(
@@ -830,6 +790,19 @@ mod tests {
         let plugin = dir.join("mangapill.lnreader.js");
         fs::write(&plugin, "export function props() { return {}; }").unwrap();
         write_probe_cache(&plugin, 42, 12345, r#"{"id":"mangapill"}"#);
+        let raw = fs::read_to_string(probe_cache_path(&plugin)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("probe cache should be a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["plugin_len", "plugin_mtime_ns", "props_json"]);
+        assert_eq!(json["plugin_len"], 42);
+        assert_eq!(json["plugin_mtime_ns"], 12345);
+        assert_eq!(json["props_json"], r#"{"id":"mangapill"}"#);
         let cached = read_probe_cache(&plugin, 42, 12345).expect("cache should hit");
         assert_eq!(cached, r#"{"id":"mangapill"}"#);
         assert!(

@@ -117,7 +117,7 @@ fn create_manga(
         ..Manga::default()
     };
 
-    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::Manga(manga)).into(), None) as i32)
+    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::Manga(manga)).into()) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -155,10 +155,9 @@ fn create_manga_result(
         has_next_page: has_more,
     };
 
-    Ok(wasm_store.store_std_value(
-        Value::Object(ObjectValue::MangaPageResult(manga_page_result)).into(),
-        None,
-    ) as i32)
+    Ok(wasm_store
+        .store_std_value(Value::Object(ObjectValue::MangaPageResult(manga_page_result)).into())
+        as i32)
 }
 
 #[aidoku_wasm_function]
@@ -193,10 +192,7 @@ fn create_chapter(
         locked: None,
     };
 
-    Ok(
-        wasm_store.store_std_value(Value::Object(ObjectValue::Chapter(chapter)).into(), None)
-            as i32,
-    )
+    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::Chapter(chapter)).into()) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -221,7 +217,7 @@ pub fn create_page(
         ctx: None,
     };
 
-    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::Page(page)).into(), None) as i32)
+    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::Page(page)).into()) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -255,10 +251,7 @@ pub fn create_deeplink(mut caller: Caller<'_, WasmStore>, manga: i32, chapter: i
         chapter: Some(chapter),
     };
 
-    Ok(
-        wasm_store.store_std_value(Value::Object(ObjectValue::DeepLink(deeplink)).into(), None)
-            as i32,
-    )
+    Ok(wasm_store.store_std_value(Value::Object(ObjectValue::DeepLink(deeplink)).into()) as i32)
 }
 
 fn descriptor_from_i32(descriptor_i32: i32) -> Option<usize> {

@@ -24,14 +24,14 @@
 //! cargo test -p shared --test aidoku_madokami_issue338 -- --ignored --nocapture
 //! ```
 
-use std::{collections::HashMap, sync::Arc};
+mod common;
+
+use std::collections::HashMap;
 
 use shared::{
     cookie_store::{init_cookie_store, record_set_cookie_headers},
     settings::{Settings, SourceSettingValue},
-    source::SourceBackend,
     source_manager::SourceManager,
-    tls,
 };
 use url::Url;
 
@@ -42,40 +42,13 @@ const IMAGE_HOST: &str = "manga.madokami.al";
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live network test; run with --ignored"]
 async fn image_request_carries_cookie_store_session_issue338() {
-    let client = tls::client_builder().build().unwrap();
-
     // 1. Download the en.madokami source from the aidoku-community index.
-    let index: serde_json::Value = client
-        .get(INDEX_URL)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let entry = index["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|source| source["id"].as_str() == Some(SOURCE_ID))
-        .unwrap();
-    let base = INDEX_URL.rsplit_once('/').map(|(base, _)| base).unwrap();
-    let download_url = format!("{base}/{}", entry["downloadURL"].as_str().unwrap());
-    let bytes = client
-        .get(download_url)
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-
     let dir = std::env::temp_dir().join("rakuyomi-issue338-madokami");
     if dir.exists() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{SOURCE_ID}.aix")), &bytes).unwrap();
+    let file = common::download_aidoku_aix(INDEX_URL, SOURCE_ID, &dir).await;
 
     // 2. Seed the shared cookie store with the session cookie Madokami's
     //    `/reader/image` endpoint requires (normally set by the Basic-auth
@@ -111,29 +84,13 @@ async fn image_request_carries_cookie_store_session_issue338() {
     );
 
     let mut manager = SourceManager::from_folder(dir, settings).unwrap();
-    let arc_manager = Arc::new(tokio::sync::Mutex::new(manager.clone()));
-    manager
-        .install_source(
-            &shared::model::SourceId::new(SOURCE_ID.to_string()),
-            bytes.to_vec(),
-            "issue338-test".into(),
-            &arc_manager,
-        )
-        .unwrap();
-    let source = manager
-        .sources_by_id
-        .get(&shared::model::SourceId::new(SOURCE_ID.to_string()))
-        .unwrap()
-        .clone();
+    let source = common::install_aidoku_source(&mut manager, SOURCE_ID, &file, "issue338-test");
 
     // 4. Build an image request exactly like `chapter_downloader.rs` does.
     let build_request = {
         let source = source.clone();
         move |image_url: Url| {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(backend) => backend.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             backend
                 .get_image_request(image_url, None)
                 .unwrap_or_else(|err| panic!("get_image_request failed: {err:#}"))

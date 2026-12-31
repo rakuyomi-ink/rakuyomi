@@ -3,6 +3,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 use url::Url;
 
+use crate::settings::SourceList;
+use crate::usecases::resolve_source_list::resolve_source_list;
+
 /// Fetches a source list index and returns its JSON form.
 ///
 /// JSON indexes (Aidoku `index.min.json`, LNReader `plugins.min.json`,
@@ -33,6 +36,26 @@ pub async fn fetch_source_list(client: &reqwest::Client, url: &Url) -> Result<Va
             }
             Err(err)
         }
+    }
+}
+
+pub(crate) async fn fetch_source_list_entries(source_list: &SourceList) -> Result<Value> {
+    let resolved_list = resolve_source_list(source_list).await;
+    let client = crate::tls::client_builder()
+        .build()
+        .with_context(|| "failed to create HTTP client".to_string())?;
+    let value = fetch_source_list(&client, &resolved_list).await?;
+
+    if value.is_array() {
+        Ok(value)
+    } else if let Some(arr) = value.get("sources").and_then(Value::as_array) {
+        Ok(Value::Array(arr.clone()))
+    } else {
+        bail!(
+            "unexpected JSON format for source list at {}: {}",
+            resolved_list,
+            value
+        )
     }
 }
 

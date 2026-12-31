@@ -56,7 +56,6 @@ pub fn aidoku_wasm_function(_args: OGTokenStream, input: OGTokenStream) -> OGTok
     let function_call_parameters: Vec<TokenStream> = input_types
         .iter()
         .enumerate()
-        // really
         .map(|(idx, _)| {
             let argument_name = Ident::new(&format!("arg{idx}"), internal_ident.span());
 
@@ -178,23 +177,17 @@ fn get_register_function_internal_ident(ident: &Ident) -> Ident {
 }
 
 fn get_caller_store_type(arg: &FnArg) -> Option<Type> {
-    let pat = match arg {
-        FnArg::Typed(pat) => Some(pat),
-        _ => None,
-    }?;
-
-    let type_path = match &*pat.ty {
-        Type::Path(type_path) => Some(type_path),
-        _ => None,
-    }?;
-
+    let FnArg::Typed(pat) = arg else {
+        return None;
+    };
+    let Type::Path(type_path) = &*pat.ty else {
+        return None;
+    };
     let last_segment = type_path.path.segments.last()?;
-    let last_generic_argument = match &last_segment.arguments {
-        PathArguments::AngleBracketed(type_arguments) => Some(type_arguments.args.last()?),
-        _ => None,
-    }?;
-
-    match last_generic_argument {
+    let PathArguments::AngleBracketed(type_arguments) = &last_segment.arguments else {
+        return None;
+    };
+    match type_arguments.args.last()? {
         GenericArgument::Type(t) => Some(t.clone()),
         _ => None,
     }

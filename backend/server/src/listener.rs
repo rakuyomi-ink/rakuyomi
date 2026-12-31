@@ -25,8 +25,8 @@ impl ResolvedListener {
 /// Pick a listener based on environment variables.
 ///
 /// Resolution order:
-/// 1. `RAKUYOMI_USE_TCP=1` (with optional `RAKUYOMI_TCP_PORT`, default 8787) — TCP loopback
-/// 2. `RAKUYOMI_UNIX_SOCKET_PATH` — custom Unix domain socket
+/// 1. `RAKUYOMI_TCP_PORT` - TCP loopback on `127.0.0.1:<port>`
+/// 2. `RAKUYOMI_UNIX_SOCKET_PATH` - custom Unix domain socket
 /// 3. Default Unix domain socket at `/tmp/rakuyomi.sock`
 pub async fn pick_listener() -> Result<ResolvedListener> {
     if let Some(port) = std::env::var("RAKUYOMI_TCP_PORT")
@@ -44,6 +44,9 @@ pub async fn pick_listener() -> Result<ResolvedListener> {
         .unwrap_or_else(|_| PathBuf::from(DEFAULT_UNIX_SOCKET_PATH));
 
     let _ = std::fs::remove_file(&path).inspect_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return;
+        }
         warn!(
             "could not remove existing socket path {}: {}",
             path.display(),

@@ -1,7 +1,3 @@
-// Plugin loading and method dispatch. The plugin code is provided by the Rust
-// side as a string (`RAKUYOMI_PLUGIN_CODE`); it is compiled lazily with
-// `new Function('require', 'module', ...)`, mirroring how the app evaluates
-// plugin bundles. Every method resolves to a JSON string.
 
 import { __require } from "./registry";
 import { isUrlAbsolute } from "./webapi";
@@ -208,7 +204,6 @@ function propsJson(p: Plugin): string {
   });
 }
 
-// Mirrors the LNReader app's `resolveUrl` (src/services/plugin/fetch.ts).
 export function __resolveUrl(path: string, isNovel: boolean): string {
   const p = plugin;
   if (isUrlAbsolute(path)) return path;

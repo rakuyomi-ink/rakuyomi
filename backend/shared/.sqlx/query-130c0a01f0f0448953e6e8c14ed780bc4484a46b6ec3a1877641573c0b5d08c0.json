@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT sibling.source_id, sibling.manga_id\n            FROM manga_library AS sibling\n            JOIN manga_informations AS sibling_info\n                ON sibling_info.source_id = sibling.source_id\n                AND sibling_info.manga_id = sibling.manga_id\n            JOIN manga_library AS self_lib\n                ON self_lib.source_id = ?1\n                AND self_lib.manga_id = ?2\n            JOIN manga_informations AS self_info\n                ON self_info.source_id = ?1\n                AND self_info.manga_id = ?2\n            WHERE sibling_info.title IS NOT NULL\n                AND sibling_info.title <> ''\n                AND self_info.title IS NOT NULL\n                AND self_info.title <> ''\n                AND sibling_info.title = self_info.title\n                AND NOT (sibling.source_id = ?1 AND sibling.manga_id = ?2)\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "source_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "manga_library",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "manga_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "manga_library",
+            "name": "manga_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "130c0a01f0f0448953e6e8c14ed780bc4484a46b6ec3a1877641573c0b5d08c0"
+}

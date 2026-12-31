@@ -10,7 +10,7 @@ use anyhow::Result;
 use sqlx::{
     pool::PoolOptions,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
-    Error, Pool, QueryBuilder, Sqlite,
+    Error, Pool, QueryBuilder, Row, Sqlite,
 };
 use tokio::sync::RwLock;
 use url::Url;
@@ -42,22 +42,103 @@ impl Clone for Database {
 }
 
 const BIND_LIMIT: usize = 32766;
+const RUNTIME_INDEXES: [(&str, &str); 2] = [
+    (
+        "idx_notifications_is_read_created_at",
+        "CREATE INDEX IF NOT EXISTS idx_notifications_is_read_created_at ON notifications (is_read, created_at DESC)",
+    ),
+    (
+        "idx_last_check_update_next_ts_arima",
+        "CREATE INDEX IF NOT EXISTS idx_last_check_update_next_ts_arima ON last_check_update (next_ts_arima, source_id, manga_id)",
+    ),
+];
 
-// FIXME add proper error handling
-impl Database {
-    pub async fn new(filename: &Path) -> Result<Self> {
-        let pool = Self::open_pool(filename).await?;
+/// The write that marks a sibling's chapters read when the origin has the same
+/// chapter number marked read.
+///
+/// Membership and exact title equality are rechecked here rather than trusted
+/// from the lookup, so a removal or retitle between the two cannot land.
+const MARK_READ_HEAD: &str = "INSERT INTO chapter_state (source_id, manga_id, chapter_id, read) \
+     SELECT ci.source_id, ci.manga_id, ci.chapter_id, 1 \
+     FROM chapter_informations AS ci \
+     JOIN manga_library AS sibling_lib \
+         ON sibling_lib.source_id = ci.source_id \
+         AND sibling_lib.manga_id = ci.manga_id \
+     JOIN manga_informations AS sibling_info \
+         ON sibling_info.source_id = ci.source_id \
+         AND sibling_info.manga_id = ci.manga_id \
+     JOIN manga_informations AS source_info \
+         ON source_info.source_id = ";
 
-        Ok(Self {
-            pool: Arc::new(RwLock::new(pool)),
-            filename: filename.to_path_buf(),
-        })
+const MARK_READ_BETWEEN: &str = " JOIN manga_library AS source_lib \
+         ON source_lib.source_id = source_info.source_id \
+         AND source_lib.manga_id = source_info.manga_id \
+     WHERE ci.source_id = ";
+
+const MARK_READ_BEFORE_SELECTOR: &str = " AND ci.chapter_number IS NOT NULL \
+     AND sibling_info.title IS NOT NULL \
+     AND sibling_info.title <> '' \
+     AND source_info.title IS NOT NULL \
+     AND source_info.title <> '' \
+     AND sibling_info.title = source_info.title \
+     AND sibling_info.source_id <> source_info.source_id \
+     AND ci.chapter_number IN ( \
+         SELECT src.chapter_number \
+         FROM chapter_informations AS src \
+         JOIN chapter_state AS src_state \
+           ON src_state.source_id = src.source_id \
+          AND src_state.manga_id = src.manga_id \
+          AND src_state.chapter_id = src.chapter_id \
+          AND src_state.read = 1 \
+         WHERE src.source_id = ";
+
+const MARK_READ_SELECTOR_REST: &str = " AND src.manga_id = ";
+
+const MARK_READ_SELECTOR_IDS: &str = " AND src.chapter_number IS NOT NULL AND src.chapter_id IN ";
+
+const MARK_READ_TAIL: &str = ") AND NOT EXISTS (SELECT 1 FROM chapter_state AS cs WHERE \
+     cs.source_id = ci.source_id AND cs.manga_id = ci.manga_id \
+     AND cs.chapter_id = ci.chapter_id AND cs.read = 1) \
+     ON CONFLICT (source_id, manga_id, chapter_id) DO UPDATE SET read = 1";
+
+async fn existing_chapter_paths(
+    chapter_storage: &crate::chapter_storage::ChapterStorage,
+    id: &ChapterId,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for is_novel in [false, true] {
+        let path = chapter_storage.get_path_to_store_chapter(id, is_novel, false);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            paths.push(path.clone());
+        }
+        let Some(path_file_errors) = chapter_storage.errors_source_path(&path).ok() else {
+            continue;
+        };
+        if tokio::fs::try_exists(&path_file_errors)
+            .await
+            .unwrap_or(false)
+        {
+            paths.push(path_file_errors);
+        }
     }
+    if let Some(stored) = chapter_storage.get_stored_chapter(id, false) {
+        if !paths.contains(&stored) {
+            paths.push(stored.clone());
+        }
+        if let Ok(errors_path) = chapter_storage.errors_source_path(&stored) {
+            if !paths.contains(&errors_path)
+                && tokio::fs::try_exists(&errors_path).await.unwrap_or(false)
+            {
+                paths.push(errors_path);
+            }
+        }
+    }
+    paths
+}
 
-    /// Opens the database file at `filename` and brings its schema up to
-    /// date.
-    async fn open_pool(filename: &Path) -> Result<Pool<Sqlite>> {
-        let options = SqliteConnectOptions::new()
+impl Database {
+    fn connect_options(filename: &Path) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
             .filename(filename)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -65,75 +146,112 @@ impl Database {
             .pragma("busy_timeout", "5000")
             .pragma("cache_size", "-2000")
             .pragma("temp_store", "MEMORY")
-            .foreign_keys(true);
+            .foreign_keys(true)
+    }
 
-        let pool = PoolOptions::new()
+    fn pool_options() -> PoolOptions<Sqlite> {
+        PoolOptions::new()
             .max_connections(4)
             .min_connections(1)
             .acquire_timeout(std::time::Duration::from_secs(5))
-            .connect_with(options)
-            .await?;
-
-        if let Err(e) = sqlx::migrate!().run(&pool).await {
-            pool.close().await;
-            return Err(e.into());
-        }
-
-        Ok(pool)
     }
 
-    /// Replaces the database with the one in `buf` (a synced copy). When
-    /// anything fails, the previous database file is put back and opened
-    /// again, so the server never keeps running on an empty placeholder.
+    async fn migrate(pool: &Pool<Sqlite>) -> Result<()> {
+        sqlx::migrate!().run(pool).await?;
+        for (name, statement) in RUNTIME_INDEXES {
+            const EXISTS: &str = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1";
+            if sqlx::query_scalar::<_, i64>(EXISTS)
+                .bind(name)
+                .fetch_optional(pool)
+                .await?
+                .is_none()
+            {
+                sqlx::query(statement).execute(pool).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn new(filename: &Path) -> Result<Self> {
+        let pool = Self::pool_options()
+            .connect_with(Self::connect_options(filename))
+            .await?;
+
+        Self::migrate(&pool).await?;
+
+        Ok(Self {
+            pool: Arc::new(RwLock::new(pool)),
+            filename: filename.to_path_buf(),
+        })
+    }
+
+    /// Flushes the write-ahead log into the main database file.
+    pub async fn checkpoint_wal(&self) -> Result<()> {
+        let row = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&*self.pool.read().await)
+            .await?;
+        let busy: i64 = row.try_get(0)?;
+        if busy != 0 {
+            anyhow::bail!("sqlite WAL checkpoint busy; refusing an inconsistent snapshot");
+        }
+        Ok(())
+    }
+
     pub async fn hot_replace(&self, buf: &[u8]) -> Result<()> {
-        // Hold the write lock throughout: queries wait for the new database
-        // instead of reaching the placeholder below.
+        // Hold the write lock for the whole swap so readers wait instead of
+        // observing the temporary pool while the file is being replaced.
         let mut pool = self.pool.write().await;
 
-        // Close and drain the current pool before file operations
         let old_pool = std::mem::replace(&mut *pool, Pool::connect("sqlite::memory:").await?);
         old_pool.close().await;
 
-        // A backup left by an earlier failed run must not be mistaken for
-        // this one's.
         let backup_path = self.filename.with_extension("db.backup");
-        let _ = tokio::fs::remove_file(&backup_path).await;
+        let swap = async {
+            if self.filename.exists() {
+                tokio::fs::rename(&self.filename, &backup_path).await?;
+            }
 
-        match self.write_and_open(buf, &backup_path).await {
+            tokio::fs::write(&self.filename, buf).await?;
+
+            let new_pool = Self::pool_options()
+                .connect_with(Self::connect_options(&self.filename))
+                .await?;
+            if let Err(e) = Self::migrate(&new_pool).await {
+                new_pool.close().await;
+                return Err(e);
+            }
+
+            Ok::<_, anyhow::Error>(new_pool)
+        }
+        .await;
+
+        match swap {
             Ok(new_pool) => {
                 *pool = new_pool;
                 drop(pool);
-
-                // Clean up backup file on success
-                let _ = tokio::fs::remove_file(&backup_path).await;
-
+                if backup_path.exists() {
+                    let _ = tokio::fs::remove_file(&backup_path).await;
+                }
                 Ok(())
             }
-            Err(e) => {
+            Err(err) => {
                 if backup_path.exists() {
                     let _ = tokio::fs::rename(&backup_path, &self.filename).await;
                 }
-                match Self::open_pool(&self.filename).await {
-                    Ok(previous_pool) => *pool = previous_pool,
-                    Err(reopen_error) => log::error!(
-                        "Couldn't reopen the database after a failed replace: {reopen_error:?}"
-                    ),
+                let recovered = Self::pool_options()
+                    .connect_with(Self::connect_options(&self.filename))
+                    .await;
+                match recovered {
+                    Ok(recovered) => *pool = recovered,
+                    Err(recover_err) => {
+                        log::error!(
+                            "failed to reopen database after failed replace: {recover_err}"
+                        );
+                    }
                 }
-
-                Err(e)
+                Err(err)
             }
         }
-    }
-
-    /// Moves the current database file to `backup_path`, writes `buf` in its
-    /// place and opens it.
-    async fn write_and_open(&self, buf: &[u8], backup_path: &Path) -> Result<Pool<Sqlite>> {
-        if self.filename.exists() {
-            tokio::fs::rename(&self.filename, backup_path).await?;
-        }
-        tokio::fs::write(&self.filename, buf).await?;
-
-        Self::open_pool(&self.filename).await
     }
 
     pub async fn get_manga_library(&self) -> Result<Vec<MangaId>> {
@@ -147,6 +265,112 @@ impl Database {
         .await?;
 
         Ok(rows.into_iter().map(|row| row.manga_id()).collect())
+    }
+
+    /// Other library entries whose title is exactly equal to `manga_id`'s, or
+    /// an empty list when `manga_id` itself is not in the library.
+    ///
+    /// Exact equality, deliberately: no case folding, no punctuation stripping.
+    /// A near-match that silently marks the wrong work read is worse than a miss.
+    /// The pair's sources are checked in [`Self::mark_chapters_read_matching_numbers`],
+    /// which only writes between entries from different sources.
+    pub async fn get_library_siblings_by_title(&self, manga_id: &MangaId) -> Result<Vec<MangaId>> {
+        let rows: Vec<SiblingRow> = sqlx::query_as!(
+            SiblingRow,
+            r#"
+            SELECT sibling.source_id, sibling.manga_id
+            FROM manga_library AS sibling
+            JOIN manga_informations AS sibling_info
+                ON sibling_info.source_id = sibling.source_id
+                AND sibling_info.manga_id = sibling.manga_id
+            JOIN manga_library AS self_lib
+                ON self_lib.source_id = ?1
+                AND self_lib.manga_id = ?2
+            JOIN manga_informations AS self_info
+                ON self_info.source_id = ?1
+                AND self_info.manga_id = ?2
+            WHERE sibling_info.title IS NOT NULL
+                AND sibling_info.title <> ''
+                AND self_info.title IS NOT NULL
+                AND self_info.title <> ''
+                AND sibling_info.title = self_info.title
+                AND NOT (sibling.source_id = ?1 AND sibling.manga_id = ?2)
+            "#,
+            manga_id.source_id().value(),
+            manga_id.value()
+        )
+        .fetch_all(&*self.pool.read().await)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| MangaId::from_strings(row.source_id, row.manga_id))
+            .collect())
+    }
+
+    /// Marks `sibling`'s chapters read where their number equals the stored
+    /// number of one of `source_chapter_ids` on `source`, and returns how many
+    /// chapter rows were newly marked.
+    ///
+    /// One statement per chunk of `BIND_LIMIT - 6` ids, so eligibility is
+    /// decided at write time: the numbers the origin currently has, the chapters
+    /// the sibling currently has and their current read state are all read in
+    /// the same statement that writes. A source refresh that renumbers a chapter
+    /// between the read and the write cannot leave the wrong chapter marked.
+    /// Already-read chapters are not matched, so they are not rewritten and
+    /// their `last_read` is left alone.
+    pub async fn mark_chapters_read_matching_numbers(
+        &self,
+        source: &MangaId,
+        source_chapter_ids: &[ChapterId],
+        sibling: &MangaId,
+    ) -> Result<u64> {
+        // Six binds outside the tuple list (origin ids twice, one pair for the
+        // origin join and one for the selector; sibling ids once), one per
+        // chapter id inside it, so a chunk of n ids binds 6 + n parameters.
+        let chunk_size = BIND_LIMIT - 6;
+        let mut marked = 0;
+
+        for chunk in source_chapter_ids.chunks(chunk_size) {
+            marked += self
+                .mark_chapters_read_for_chunk(source, chunk, sibling)
+                .await?;
+        }
+
+        Ok(marked)
+    }
+
+    /// One chunk of [`Self::mark_chapters_read_matching_numbers`]: eligibility
+    /// is decided by this statement, not read beforehand, so a source refresh
+    /// cannot land between a check and the write.
+    async fn mark_chapters_read_for_chunk(
+        &self,
+        source: &MangaId,
+        source_chapter_ids: &[ChapterId],
+        sibling: &MangaId,
+    ) -> Result<u64> {
+        let mut builder = QueryBuilder::new(MARK_READ_HEAD);
+        builder
+            .push_bind(source.source_id().value())
+            .push(" AND source_info.manga_id = ")
+            .push_bind(source.value())
+            .push(MARK_READ_BETWEEN)
+            .push_bind(sibling.source_id().value())
+            .push(" AND ci.manga_id = ")
+            .push_bind(sibling.value())
+            .push(MARK_READ_BEFORE_SELECTOR)
+            .push_bind(source.source_id().value())
+            .push(MARK_READ_SELECTOR_REST)
+            .push_bind(source.value())
+            .push(MARK_READ_SELECTOR_IDS)
+            .push_tuples(source_chapter_ids, |mut b, id| {
+                b.push_bind(id.value());
+            })
+            .push(MARK_READ_TAIL);
+
+        let result = builder.build().execute(&*self.pool.read().await).await?;
+
+        Ok(result.rows_affected())
     }
 
     pub async fn get_manga_library_and_status(&self) -> Result<Vec<(MangaId, PublishingStatus)>> {
@@ -224,7 +448,11 @@ impl Database {
                 mi.author,
                 mi.artist,
                 mi.cover_url,
-                COUNT(ci.chapter_number) AS unread_chapters_count,
+                COUNT(CASE
+                    WHEN ci.chapter_number > COALESCE(mcs.last_read_chapter, -1) THEN 1
+                    WHEN ci.chapter_number IS NULL AND ci.chapter_id IS NOT NULL
+                        AND COALESCE(cs.read, 0) = 0 THEN 1
+                END) AS unread_chapters_count,
                 mcs.last_read_time AS last_read,
                 COALESCE(ms.viewer, md.viewer, 0) AS viewer,
                 IIF(ms.viewer IS NOT NULL, 1, 0) AS state_viewer,
@@ -256,7 +484,10 @@ impl Database {
                 AND (ms.preferred_scanlator IS NULL
                     OR ci.scanlator = ms.preferred_scanlator
                     OR ci.scanlator IS NULL)
-                AND ci.chapter_number > COALESCE(mcs.last_read_chapter, -1)
+            LEFT JOIN chapter_state cs
+                ON cs.source_id = ci.source_id
+                AND cs.manga_id = ci.manga_id
+                AND cs.chapter_id = ci.chapter_id
             {filter}
             -- `mrs.status_id` is functionally dependent on the grouping keys (at most one
             -- `manga_reading_status` row per manga), so listing it here does not change
@@ -276,9 +507,15 @@ impl Database {
         source_collection: &impl SourceCollection,
         in_library: bool,
     ) -> Vec<Manga> {
+        let mut source_informations = HashMap::new();
         rows.into_iter()
             .filter_map(|row| {
-                let source = source_collection.get_by_id(&SourceId::new(row.source_id.clone()))?;
+                let source_id = SourceId::new(row.source_id.clone());
+                let source = source_collection.get_by_id(&source_id)?;
+                let source_information = source_informations
+                    .entry(source_id)
+                    .or_insert_with(|| SourceInformation::from(source.manifest()))
+                    .clone();
                 let info = MangaInformation {
                     id: MangaId::from_strings(row.source_id, row.manga_id),
                     title: row.title,
@@ -289,7 +526,7 @@ impl Database {
                 };
 
                 Some(Manga {
-                    source_information: SourceInformation::from(source.manifest()),
+                    source_information,
                     information: info,
                     state: MangaState::default(),
                     unread_chapters_count: row.unread_chapters_count.map(|v| v as usize),
@@ -419,6 +656,17 @@ impl Database {
         .execute(&*self.pool.read().await)
         .await?;
 
+        sqlx::query!(
+            r#"
+                DELETE FROM last_check_update
+                WHERE source_id = ?1 AND manga_id = ?2
+            "#,
+            source_id,
+            manga_id
+        )
+        .execute(&*self.pool.read().await)
+        .await?;
+
         Ok(())
     }
 
@@ -452,10 +700,15 @@ impl Database {
                     WHERE read = 1
                 )
                 SELECT
-                    COUNT(*) AS count,
+                    COALESCE(SUM(CASE
+                        WHEN filtered.chapter_number IS NULL
+                            THEN CASE WHEN COALESCE(filtered.read, 0) = 0 THEN 1 ELSE 0 END
+                        WHEN filtered.chapter_number > max_read.last_read THEN 1
+                        ELSE 0
+                    END), 0) AS count,
                     CASE WHEN EXISTS (SELECT 1 FROM filtered) THEN 1 ELSE 0 END AS "has_chapters: bool"
                 FROM filtered, max_read
-                WHERE filtered.chapter_number > max_read.last_read
+                WHERE filtered.chapter_number IS NULL OR filtered.chapter_number > max_read.last_read
             "#,
             source_id, manga_id, preferred_scanlator
         )
@@ -479,7 +732,31 @@ impl Database {
             return Ok(map);
         }
 
-        // Build dynamic SQL placeholders
+        let mut seen = std::collections::HashSet::new();
+        let unique_ids: Vec<MangaId> = manga_ids
+            .iter()
+            .filter(|id| seen.insert((*id).clone()))
+            .cloned()
+            .collect();
+        let chunk_size = (BIND_LIMIT / 2).saturating_sub(1).max(1);
+
+        for chunk in unique_ids.chunks(chunk_size) {
+            self.fetch_unread_chapter_counts_minimal_chunk(chunk, &mut map)
+                .await?;
+        }
+
+        for id in &unique_ids {
+            map.entry(id.clone()).or_insert((None, None, false));
+        }
+
+        Ok(map)
+    }
+
+    async fn fetch_unread_chapter_counts_minimal_chunk(
+        &self,
+        manga_ids: &[MangaId],
+        map: &mut HashMap<MangaId, (Option<usize>, Option<i64>, bool)>,
+    ) -> Result<()> {
         let pairs: Vec<String> = manga_ids.iter().map(|_| "(?, ?)".into()).collect();
         let in_clause = pairs.join(", ");
 
@@ -493,12 +770,18 @@ impl Database {
                 SELECT
                     i.source_id,
                     i.manga_id,
+                    ci.chapter_id,
                     ci.chapter_number,
                     cs.read,
                     cs.last_read as last_time
                 FROM inputs i
+                LEFT JOIN manga_state ms
+                    ON ms.source_id = i.source_id AND ms.manga_id = i.manga_id
                 LEFT JOIN chapter_informations ci
                     ON ci.source_id = i.source_id AND ci.manga_id = i.manga_id
+                    AND (ms.preferred_scanlator IS NULL
+                        OR ci.scanlator = ms.preferred_scanlator
+                        OR ci.scanlator IS NULL)
                 LEFT JOIN chapter_state cs
                     ON ci.source_id = cs.source_id
                     AND ci.manga_id = cs.manga_id
@@ -516,13 +799,20 @@ impl Database {
             SELECT
                 i.source_id,
                 i.manga_id,
-                COALESCE(COUNT(f.chapter_number), -1) AS count,
+                COALESCE(SUM(CASE
+                    WHEN f.chapter_id IS NOT NULL AND (
+                        f.chapter_number > COALESCE((SELECT last_read FROM max_read mr2 WHERE mr2.source_id = i.source_id AND mr2.manga_id = i.manga_id), -1)
+                        OR (f.chapter_number IS NULL AND COALESCE(f.read, 0) = 0)
+                    ) THEN 1 ELSE 0 END), 0) AS count,
                 mr.last_read_time AS last_time,
                 CASE WHEN ml.source_id IS NOT NULL THEN TRUE ELSE FALSE END AS in_library
             FROM inputs i
             LEFT JOIN filtered f
                 ON i.source_id = f.source_id AND i.manga_id = f.manga_id
-                AND f.chapter_number > COALESCE((SELECT last_read FROM max_read mr2 WHERE mr2.source_id = i.source_id AND mr2.manga_id = i.manga_id), -1)
+                AND (
+                    f.chapter_number > COALESCE((SELECT last_read FROM max_read mr2 WHERE mr2.source_id = i.source_id AND mr2.manga_id = i.manga_id), -1)
+                    OR (f.chapter_number IS NULL AND f.chapter_id IS NOT NULL AND COALESCE(f.read, 0) = 0)
+                )
             LEFT JOIN max_read mr
                 ON i.source_id = mr.source_id AND i.manga_id = mr.manga_id
             LEFT JOIN manga_library ml
@@ -559,11 +849,7 @@ impl Database {
             );
         }
 
-        for id in manga_ids {
-            map.entry(id.clone()).or_insert((None, None, false));
-        }
-
-        Ok(map)
+        Ok(())
     }
 
     pub async fn find_cached_manga_information(
@@ -629,29 +915,8 @@ impl Database {
 
             while let Some(row) = stream.try_next().await? {
                 let id = ChapterId::from_strings(row.source_id, row.manga_id, row.chapter_id);
-
-                // The file the reader opens for this chapter, which may still
-                // use the legacy file name: it is not an orphan.
-                if let Some(stored) = chapter_storage.get_stored_chapter(&id, false) {
-                    remaining.remove(&stored);
-                }
-
-                for is_novel in [false, true] {
-                    let path = chapter_storage.get_path_to_store_chapter(&id, is_novel, false);
-                    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                        remaining.remove(&path);
-                    }
-
-                    let Some(path_file_errors) = chapter_storage.errors_source_path(&path).ok()
-                    else {
-                        continue;
-                    };
-                    if tokio::fs::try_exists(&path_file_errors)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        remaining.remove(&path_file_errors);
-                    }
+                for path in existing_chapter_paths(chapter_storage, &id).await {
+                    remaining.remove(&path);
                 }
             }
 
@@ -671,24 +936,7 @@ impl Database {
 
             while let Some(row) = stream.try_next().await? {
                 let id = ChapterId::from_strings(row.source_id, row.manga_id, row.chapter_id);
-
-                for is_novel in [false, true] {
-                    let path = chapter_storage.get_path_to_store_chapter(&id, is_novel, false);
-                    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                        paths.push(path.clone());
-                    }
-
-                    let Some(path_file_errors) = chapter_storage.errors_source_path(&path).ok()
-                    else {
-                        continue;
-                    };
-                    if tokio::fs::try_exists(&path_file_errors)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        paths.push(path_file_errors);
-                    }
-                }
+                paths.extend(existing_chapter_paths(chapter_storage, &id).await);
             }
 
             Ok(paths)
@@ -783,6 +1031,8 @@ impl Database {
         .fetch_all(&*self.pool.read().await)
         .await?;
 
+        let stored_chapters = chapter_storage.stored_chapter_index().await;
+
         Ok(rows
             .into_iter()
             .map(|row| {
@@ -798,7 +1048,6 @@ impl Database {
 
                     chapter_number: row.chapter_number.map(|v| v as f32),
                     volume_number: row.volume_number.map(|v| v as f32),
-                    // manga_order: row.manga_order as usize,
                     last_updated: row.last_updated,
                     thumbnail: row.thumbnail.and_then(|s| Url::parse(&s).ok()),
                     lang: row.lang,
@@ -812,12 +1061,8 @@ impl Database {
                     last_read: row.last_read,
                 };
 
-                let mut downloaded = chapter_storage.get_stored_chapter(&id, false).is_some();
-                let on_tmpfs =
-                    ram_mode_enabled && chapter_storage.get_stored_chapter(&id, true).is_some();
-                if on_tmpfs {
-                    downloaded = true;
-                }
+                let on_tmpfs = ram_mode_enabled && stored_chapters.path_for_ram(&id).is_some();
+                let downloaded = on_tmpfs || stored_chapters.path_for(&id, false).is_some();
 
                 Chapter {
                     information,
@@ -833,52 +1078,28 @@ impl Database {
         &self,
         manga_informations: &[MangaInformation],
     ) -> Result<(), Error> {
-        if manga_informations.is_empty() {
-            return Ok(());
-        }
-
         const MAX_BATCH_SIZE: usize = 100; // Kindle safe size. Old value is 20
-        let mut start = 0;
 
-        while start < manga_informations.len() {
-            let end = (start + MAX_BATCH_SIZE).min(manga_informations.len());
-            let chunk = &manga_informations[start..end];
-            start = end;
-
-            // Build VALUES (?, ?, ?, ?, ?, ?), ...
-            let mut values_sql = String::new();
-            for (i, _) in chunk.iter().enumerate() {
-                if i > 0 {
-                    values_sql.push_str(", ");
-                }
-                values_sql.push_str("(?, ?, ?, ?, ?, ?)");
-            }
-
-            let sql = format!(
-                r#"
-                INSERT INTO manga_informations (
-                    source_id, manga_id, title, author, artist, cover_url
-                )
-                VALUES {values_sql}
-                ON CONFLICT(source_id, manga_id) DO UPDATE SET
+        for chunk in manga_informations.chunks(MAX_BATCH_SIZE) {
+            let mut builder = QueryBuilder::new(
+                "INSERT INTO manga_informations (source_id, manga_id, title, author, artist, cover_url) ",
+            );
+            builder.push_values(chunk, |mut b, info| {
+                b.push_bind(info.id.source_id().value())
+                    .push_bind(info.id.value())
+                    .push_bind(&info.title)
+                    .push_bind(&info.author)
+                    .push_bind(&info.artist)
+                    .push_bind(info.cover_url.as_ref().map(|url| url.to_string()));
+            });
+            builder.push(
+                " ON CONFLICT(source_id, manga_id) DO UPDATE SET
                     title = excluded.title,
                     author = excluded.author,
                     artist = excluded.artist,
-                    cover_url = excluded.cover_url
-                "#
+                    cover_url = excluded.cover_url",
             );
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(&*sql));
-            for info in chunk {
-                query = query.bind(info.id.source_id().value());
-                query = query.bind(info.id.value());
-                query = query.bind(&info.title);
-                query = query.bind(&info.author);
-                query = query.bind(&info.artist);
-                query = query.bind(info.cover_url.as_ref().map(|url| url.to_string()));
-            }
-
-            query.execute(&*self.pool.read().await).await?;
+            builder.build().execute(&*self.pool.read().await).await?;
         }
 
         Ok(())
@@ -945,11 +1166,7 @@ impl Database {
                     .push_bind(last_updated)
                     .push_bind(info.thumbnail.as_ref().map(|s| s.to_string()))
                     .push_bind(info.lang.as_ref().map(|s| s.to_string()))
-                    .push_bind(if info.locked.unwrap_or_default() {
-                        1
-                    } else {
-                        0
-                    });
+                    .push_bind(info.locked.unwrap_or_default() as i64);
             });
 
             builder.push(
@@ -998,11 +1215,21 @@ impl Database {
                 md.last_opened,
                 COALESCE(MAX(cs.last_read), 0) AS "last_read: i64",
                 md.date_added,
-                COALESCE(AVG(cs.read), 0) AS "per_read: f64"
+                COALESCE(AVG(COALESCE(cs.read, 0)), 0) AS "per_read: f64"
             FROM manga_details md
+            LEFT JOIN manga_state ms
+                ON ms.source_id = md.source_id
+                AND ms.manga_id = md.id
+            LEFT JOIN chapter_informations ci
+                ON ci.source_id = md.source_id
+                AND ci.manga_id = md.id
+                AND (ms.preferred_scanlator IS NULL
+                    OR ci.scanlator = ms.preferred_scanlator
+                    OR ci.scanlator IS NULL)
             LEFT JOIN chapter_state cs
-                ON cs.source_id = md.source_id
-                AND cs.manga_id = md.id
+                ON cs.source_id = ci.source_id
+                AND cs.manga_id = ci.manga_id
+                AND cs.chapter_id = ci.chapter_id
             WHERE md.source_id = ?1 AND md.id = ?2
             GROUP BY md.source_id, md.id
             "#,
@@ -1584,7 +1811,7 @@ impl Database {
         // Each row: (source_id, manga_id, chapter_id, read, last_read)
         let mut sql = String::from(
             r#"
-            INSERT INTO chapter_state (source_id, manga_id, chapter_id, read)
+            INSERT INTO chapter_state (source_id, manga_id, chapter_id, read, last_read)
             VALUES
             "#,
         );
@@ -1593,7 +1820,7 @@ impl Database {
             if i > 0 {
                 sql.push_str(", ");
             }
-            sql.push_str("(?, ?, ?, ?)");
+            sql.push_str("(?, ?, ?, ?, ?)");
         }
 
         sql.push_str(
@@ -1602,12 +1829,17 @@ impl Database {
             DO UPDATE SET
                 read = excluded.read,
                 last_read = CASE
-                    WHEN excluded.read = TRUE THEN chapter_state.last_read
+                    WHEN excluded.read = TRUE THEN COALESCE(chapter_state.last_read, excluded.last_read)
                     ELSE NULL
                 END
             "#,
         );
 
+        let now = if read {
+            Some(chrono::Utc::now().timestamp())
+        } else {
+            None
+        };
         let mut query = sqlx::query(sqlx::AssertSqlSafe(&*sql));
 
         for id in ids {
@@ -1615,7 +1847,8 @@ impl Database {
                 .bind(id.source_id().value())
                 .bind(id.manga_id().value())
                 .bind(id.value())
-                .bind(read);
+                .bind(read)
+                .bind(now);
         }
 
         query.execute(&*self.pool.read().await).await?;
@@ -1784,8 +2017,8 @@ impl Database {
             LocalTrackingProgressRow,
             r#"
             SELECT
-                MAX(CASE WHEN cs.read = 1 OR cs.last_read IS NOT NULL THEN ci.chapter_number END) AS progress_number,
-                SUM(CASE WHEN cs.read = 1 OR cs.last_read IS NOT NULL THEN 1 ELSE 0 END) AS progress_count,
+                MAX(CASE WHEN cs.read = 1 THEN ci.chapter_number END) AS progress_number,
+                SUM(CASE WHEN cs.read = 1 THEN 1 ELSE 0 END) AS progress_count,
                 COUNT(*) AS total_count
             FROM chapter_informations ci
             LEFT JOIN chapter_state cs
@@ -1930,6 +2163,26 @@ impl Database {
         Ok(())
     }
 
+    /// The stored reading status id, `None` when the manga has no row.
+    ///
+    /// Test-only: nothing in production needs a single manga's status row back.
+    #[cfg(test)]
+    pub async fn find_manga_status_id(&self, manga_id: &MangaId) -> Result<Option<i64>> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            r#"
+            SELECT status_id
+            FROM manga_reading_status
+            WHERE source_id = ?1 AND manga_id = ?2
+            "#,
+        )
+        .bind(manga_id.source_id().value())
+        .bind(manga_id.value())
+        .fetch_optional(&*self.pool.read().await)
+        .await?;
+
+        Ok(row.map(|(status_id,)| status_id))
+    }
+
     /// Recomputes a manga's reading status from its read progress, moving
     /// it forward only: automation never moves a manga backward and never
     /// assigns Dropped.
@@ -1962,85 +2215,61 @@ impl Database {
         source_id: &str,
         manga_id: &str,
     ) -> Result<()> {
-        let current = sqlx::query!(
+        let Some(row) = sqlx::query!(
             r#"
-            SELECT mrs.status_id AS "status_id: i64"
+            WITH slice AS MATERIALIZED (
+                SELECT
+                    ci.chapter_number,
+                    cs.read AS is_read
+                FROM chapter_informations ci
+                LEFT JOIN chapter_state cs
+                    ON cs.source_id = ci.source_id
+                    AND cs.manga_id = ci.manga_id
+                    AND cs.chapter_id = ci.chapter_id
+                LEFT JOIN manga_state ms
+                    ON ms.source_id = ci.source_id AND ms.manga_id = ci.manga_id
+                WHERE ci.source_id = ?1
+                AND ci.manga_id = ?2
+                AND (ms.preferred_scanlator IS NULL
+                    OR ci.scanlator = ms.preferred_scanlator
+                    OR ci.scanlator IS NULL)
+            )
+            SELECT
+                mrs.status_id AS "status_id?: i64",
+                EXISTS (SELECT 1 FROM slice WHERE is_read = 1) AS "started!: bool",
+                EXISTS (SELECT 1 FROM slice WHERE chapter_number IS NOT NULL) AS "known!: bool",
+                NOT EXISTS (
+                    SELECT chapter_number FROM slice
+                    WHERE chapter_number IS NOT NULL
+                    EXCEPT
+                    SELECT chapter_number FROM slice
+                    WHERE is_read = 1 AND chapter_number IS NOT NULL
+                ) AS "read_all_known!: bool",
+                md.status AS "publishing_status?: i64"
             FROM manga_library lib
             LEFT JOIN manga_reading_status mrs
                 ON mrs.source_id = lib.source_id
                 AND mrs.manga_id = lib.manga_id
+            LEFT JOIN manga_details md
+                ON md.source_id = lib.source_id AND md.id = lib.manga_id
             WHERE lib.source_id = ?1 AND lib.manga_id = ?2
             "#,
             source_id,
             manga_id
         )
         .fetch_optional(&*self.pool.read().await)
-        .await?;
-        let Some(current) = current else {
+        .await?
+        else {
             return Ok(());
         };
-        let current = current.status_id.unwrap_or(0);
+        let current = row.status_id.unwrap_or(0);
 
-        let known = sqlx::query!(
-            r#"
-            SELECT COUNT(DISTINCT ci.chapter_number) AS "known!: i64"
-            FROM chapter_informations ci
-            LEFT JOIN manga_state ms
-                ON ms.source_id = ci.source_id AND ms.manga_id = ci.manga_id
-            WHERE ci.source_id = ?1 AND ci.manga_id = ?2
-            AND ci.chapter_number IS NOT NULL
-            AND (ms.preferred_scanlator IS NULL
-                OR ci.scanlator = ms.preferred_scanlator
-                OR ci.scanlator IS NULL)
-            "#,
-            source_id,
-            manga_id
-        )
-        .fetch_one(&*self.pool.read().await)
-        .await?
-        .known;
-
-        let progress = sqlx::query!(
-            r#"
-            SELECT
-                COUNT(*) AS "started!: i64",
-                COUNT(DISTINCT ci.chapter_number) AS "read_known!: i64"
-            FROM chapter_informations ci
-            INNER JOIN chapter_state cs
-                ON cs.source_id = ci.source_id
-                AND cs.manga_id = ci.manga_id
-                AND cs.chapter_id = ci.chapter_id
-            LEFT JOIN manga_state ms
-                ON ms.source_id = ci.source_id AND ms.manga_id = ci.manga_id
-            WHERE ci.source_id = ?1
-            AND ci.manga_id = ?2
-            AND cs.read = 1
-            AND (ms.preferred_scanlator IS NULL
-                OR ci.scanlator = ms.preferred_scanlator
-                OR ci.scanlator IS NULL)
-            "#,
-            source_id,
-            manga_id
-        )
-        .fetch_one(&*self.pool.read().await)
-        .await?;
-
-        let target_id = if progress.started == 0 {
+        let target_id = if !row.started {
             1
-        } else if known == 0 || progress.read_known < known {
+        } else if !row.known || !row.read_all_known {
             2
         } else {
-            let publishing = sqlx::query!(
-                r#"
-                SELECT status FROM manga_details
-                WHERE source_id = ?1 AND id = ?2
-                "#,
-                source_id,
-                manga_id
-            )
-            .fetch_optional(&*self.pool.read().await)
-            .await?;
-            match publishing.map(|row| row.status) {
+            match row.publishing_status {
                 Some(2) | Some(3) => 4,
                 _ => 3,
             }
@@ -2265,18 +2494,15 @@ impl From<MangaDetailsRow> for crate::source::model::Manga {
 
             last_updated: parse_dt(row.last_updated),
             last_opened: parse_dt(row.last_opened),
-            last_read: if let Some(last_read) = row.last_read {
-                if last_read >= 0 {
+            last_read: row
+                .last_read
+                .filter(|&last_read| last_read >= 0)
+                .and_then(|last_read| {
                     chrono::Utc
                         .timestamp_opt(last_read, 0)
                         .single()
                         .map(|d| d.with_timezone(&chrono_tz::UTC))
-                } else {
-                    None
-                }
-            } else {
-                None
-            },
+                }),
             date_added: parse_dt(row.date_added),
         }
     }
@@ -2327,6 +2553,11 @@ impl MangaLibraryRow {
     pub fn manga_id(self) -> MangaId {
         MangaId::from_strings(self.source_id, self.manga_id)
     }
+}
+
+struct SiblingRow {
+    source_id: String,
+    manga_id: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -2412,7 +2643,7 @@ impl TryFrom<TrackingBindingRow> for TrackingBinding {
 
     fn try_from(value: TrackingBindingRow) -> std::result::Result<Self, Self::Error> {
         Ok(Self {
-            service: TrackingService::try_from(value.service.as_str())?,
+            service: value.service.parse()?,
             remote_media_id: value.remote_media_id,
             remote_title: value.remote_title,
             remote_url: value.remote_url.and_then(|url| Url::parse(&url).ok()),
@@ -2471,6 +2702,41 @@ mod tests {
         }
     }
 
+    async fn test_database() -> (tempfile::TempDir, Database) {
+        let directory = tempdir().unwrap();
+        let database = Database::new(&directory.path().join("database.sqlite"))
+            .await
+            .unwrap();
+        (directory, database)
+    }
+
+    #[tokio::test]
+    async fn runtime_indexes_exist_after_open() {
+        let (_directory, database) = test_database().await;
+        let pool = database.pool.read().await;
+        for (name, _) in RUNTIME_INDEXES {
+            let found: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            )
+            .bind(name)
+            .fetch_optional(&*pool)
+            .await
+            .unwrap();
+            assert_eq!(found, Some(1), "missing index {name}");
+        }
+    }
+
+    fn manga_information(id: MangaId, name: &str) -> MangaInformation {
+        MangaInformation {
+            id,
+            title: Some(name.to_string()),
+            author: None,
+            artist: None,
+            cover_url: None,
+            viewer: MangaViewer::default(),
+        }
+    }
+
     /// Every sorting mode, so the loop below cannot silently cover fewer.
     const SORTING_MODES: [LibrarySortingMode; 12] = [
         LibrarySortingMode::Ascending,
@@ -2491,23 +2757,13 @@ mod tests {
     /// read, `partial` with one of three chapters read. Returns the database
     /// and the playlist the three entries were also added to.
     async fn database_with_mixed_read_state() -> (tempfile::TempDir, Database, i64) {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (directory, database) = test_database().await;
 
         let informations = ["read", "never", "partial"]
             .into_iter()
             .map(|manga_id| {
                 let id = MangaId::from_strings("source".to_string(), manga_id.to_string());
-                let information = MangaInformation {
-                    id: id.clone(),
-                    title: Some(manga_id.to_string()),
-                    author: None,
-                    artist: None,
-                    cover_url: None,
-                    viewer: MangaViewer::default(),
-                };
+                let information = manga_information(id.clone(), manga_id);
                 // Three chapters each, so the unread counts are distinguishable.
                 let chapters = (1..=3)
                     .map(|number| {
@@ -2572,6 +2828,23 @@ mod tests {
         }
 
         (directory, database, playlist.id)
+    }
+
+    #[tokio::test]
+    async fn duplicate_manga_ids_do_not_inflate_unread_counts() {
+        let (_directory, database, _playlist_id) = database_with_mixed_read_state().await;
+        let partial = MangaId::from_strings("source".to_string(), "partial".to_string());
+
+        let counts = database
+            .fetch_unread_chapter_counts_minimal(&[
+                partial.clone(),
+                partial.clone(),
+                partial.clone(),
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(counts.get(&partial).map(|entry| entry.0), Some(Some(2)));
     }
 
     /// Both listing queries must be valid SQL for every sorting mode.
@@ -2779,14 +3052,7 @@ mod tests {
         // It must not surface in the library listing.
         let outsider = MangaId::from_strings("source".to_string(), "outsider".to_string());
         database
-            .upsert_cached_manga_information(&[MangaInformation {
-                id: outsider,
-                title: Some("outsider".to_string()),
-                author: None,
-                artist: None,
-                cover_url: None,
-                viewer: MangaViewer::default(),
-            }])
+            .upsert_cached_manga_information(&[manga_information(outsider, "outsider")])
             .await
             .unwrap();
         database
@@ -2946,6 +3212,29 @@ mod tests {
         .unwrap()
     }
 
+    async fn add_fixture_manga(
+        database: &Database,
+        id: &MangaId,
+        name: &str,
+        publishing_status: Option<i64>,
+    ) {
+        database.add_manga_to_library(id.clone()).await.unwrap();
+        if let Some(status) = publishing_status {
+            sqlx::query!(
+                r#"
+                INSERT INTO manga_details (source_id, id, status, nsfw, viewer)
+                VALUES (?1, ?2, ?3, 0, 0)
+                "#,
+                "source",
+                name,
+                status
+            )
+            .execute(&*database.pool.read().await)
+            .await
+            .unwrap();
+        }
+    }
+
     /// A `None` number still creates the chapter, just unnumbered.
     async fn manga_with_progress_fixture(
         database: &Database,
@@ -2968,31 +3257,10 @@ mod tests {
             .await
             .unwrap();
         database
-            .upsert_cached_manga_information(&[MangaInformation {
-                id: id.clone(),
-                title: Some(name.to_string()),
-                author: None,
-                artist: None,
-                cover_url: None,
-                viewer: MangaViewer::default(),
-            }])
+            .upsert_cached_manga_information(&[manga_information(id.clone(), name)])
             .await
             .unwrap();
-        database.add_manga_to_library(id.clone()).await.unwrap();
-        if let Some(status) = publishing_status {
-            sqlx::query!(
-                r#"
-                INSERT INTO manga_details (source_id, id, status, nsfw, viewer)
-                VALUES (?1, ?2, ?3, 0, 0)
-                "#,
-                "source",
-                name,
-                status
-            )
-            .execute(&*database.pool.read().await)
-            .await
-            .unwrap();
-        }
+        add_fixture_manga(database, &id, name, publishing_status).await;
         id
     }
 
@@ -3020,31 +3288,10 @@ mod tests {
             .await
             .unwrap();
         database
-            .upsert_cached_manga_information(&[MangaInformation {
-                id: id.clone(),
-                title: Some(name.to_string()),
-                author: None,
-                artist: None,
-                cover_url: None,
-                viewer: MangaViewer::default(),
-            }])
+            .upsert_cached_manga_information(&[manga_information(id.clone(), name)])
             .await
             .unwrap();
-        database.add_manga_to_library(id.clone()).await.unwrap();
-        if let Some(status) = publishing_status {
-            sqlx::query!(
-                r#"
-                INSERT INTO manga_details (source_id, id, status, nsfw, viewer)
-                VALUES (?1, ?2, ?3, 0, 0)
-                "#,
-                "source",
-                name,
-                status
-            )
-            .execute(&*database.pool.read().await)
-            .await
-            .unwrap();
-        }
+        add_fixture_manga(database, &id, name, publishing_status).await;
         if let Some(scanlator) = preferred_scanlator {
             database
                 .upsert_manga_state(
@@ -3063,10 +3310,7 @@ mod tests {
     /// status on a read/unread event, never on its own.
     #[tokio::test]
     async fn unread_manga_stays_unread_without_read_activity() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], None).await;
 
         assert_eq!(status_of(&database, "manga").await, Some(1));
@@ -3079,10 +3323,7 @@ mod tests {
     /// a still-publishing manga On Hold.
     #[tokio::test]
     async fn full_progression_reaches_terminal_status_on_read_chapters() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id =
             manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], Some(1)).await;
         assert_eq!(status_of(&database, "manga").await, Some(1));
@@ -3118,10 +3359,7 @@ mod tests {
     /// manga even when a duplicate row was never opened.
     #[tokio::test]
     async fn duplicated_chapter_numbers_count_once() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id = manga_with_scanlator_fixture(
             &database,
             "manga",
@@ -3159,10 +3397,7 @@ mod tests {
     /// needs one read row per distinct number within the preferred rows.
     #[tokio::test]
     async fn preferred_scanlator_rows_decide_progress() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id = manga_with_scanlator_fixture(
             &database,
             "manga",
@@ -3209,10 +3444,7 @@ mod tests {
     /// afterwards still defaults it to Unread.
     #[tokio::test]
     async fn automation_ignores_manga_outside_library() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id = MangaId::from_strings("source".to_string(), "outsider".to_string());
         let chapters = [Some(1.0), Some(2.0)]
             .iter()
@@ -3250,10 +3482,7 @@ mod tests {
     /// status is left alone.
     #[tokio::test]
     async fn manual_completed_status_survives_automation() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id =
             manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], Some(2)).await;
         database
@@ -3276,10 +3505,7 @@ mod tests {
     /// leaves Dropped in place, while a forward move still goes through.
     #[tokio::test]
     async fn guarded_upsert_ignores_lower_status_without_error() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], None).await;
 
         database
@@ -3307,10 +3533,7 @@ mod tests {
     /// Cancelled (3) is Completed: nothing more will ever appear.
     #[tokio::test]
     async fn fully_read_finished_manga_moves_to_completed() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let completed = manga_with_progress_fixture(&database, "done", &[Some(1.0)], Some(2)).await;
         let cancelled = manga_with_progress_fixture(&database, "axed", &[Some(1.0)], Some(3)).await;
 
@@ -3331,10 +3554,7 @@ mod tests {
     /// missing `manga_details` row read the same way.
     #[tokio::test]
     async fn fully_read_manga_without_terminal_status_moves_to_on_hold() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let ongoing =
             manga_with_progress_fixture(&database, "ongoing", &[Some(1.0)], Some(1)).await;
         let unknown =
@@ -3366,10 +3586,7 @@ mod tests {
     /// ever move it again: dropping is a deliberate manual action.
     #[tokio::test]
     async fn dropped_manga_is_never_changed_by_read_activity() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id =
             manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], Some(1)).await;
         database
@@ -3404,10 +3621,7 @@ mod tests {
     /// guard keeps the stored row untouched.
     #[tokio::test]
     async fn completed_manga_is_not_demoted_by_new_chapters() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id =
             manga_with_progress_fixture(&database, "manga", &[Some(1.0), Some(2.0)], Some(2)).await;
 
@@ -3448,10 +3662,7 @@ mod tests {
     /// is the accepted behaviour.
     #[tokio::test]
     async fn manually_reset_manga_advances_again_on_next_read() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let id = manga_with_progress_fixture(
             &database,
             "manga",
@@ -3488,10 +3699,7 @@ mod tests {
     /// move, so the monotonic guard lets it through.
     #[tokio::test]
     async fn bulk_mark_read_reaches_terminal_status_directly() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let ongoing =
             manga_with_progress_fixture(&database, "ongoing", &[Some(1.0), Some(2.0)], Some(1))
                 .await;
@@ -3517,10 +3725,7 @@ mod tests {
     /// Unread through automation.
     #[tokio::test]
     async fn manga_without_numbered_chapters_is_never_finished() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let unnumbered =
             manga_with_progress_fixture(&database, "unnumbered", &[None, None], Some(2)).await;
         let empty = manga_with_progress_fixture(&database, "empty", &[], Some(2)).await;
@@ -3550,10 +3755,7 @@ mod tests {
     /// this order must never be renumbered.
     #[tokio::test]
     async fn reading_status_seed_order_matches_progression_order() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
 
         let order = database
             .get_reading_statuses()
@@ -3575,11 +3777,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upsert_cached_chapter_informations_chunks_at_sqlite_bind_limit() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
+    async fn notifications_filter_order_and_resolve_posters() {
+        let (directory, database) = test_database().await;
+        let downloads = directory.path().join("downloads");
+        let storage = crate::chapter_storage::ChapterStorage::new(
+            downloads,
+            size::Size::from_bytes(1),
+            false,
+        )
+        .unwrap();
+        let pool = database.pool.read().await;
+        sqlx::query("INSERT INTO manga_details (source_id, id, cover_url, status, nsfw, viewer) VALUES ('source','a','https://x/a.jpg',1,0,0),('source','b','https://x/b.jpg',1,0,0)")
+            .execute(&*pool)
             .await
             .unwrap();
+        sqlx::query("INSERT INTO notifications (source_id, manga_id, chapter_id, created_at, is_read) VALUES ('source','a','ch1',100,1),('source','a','ch1',200,0),('source','b','ch1',300,0)")
+            .execute(&*pool)
+            .await
+            .unwrap();
+        drop(pool);
+        let poster = storage.path_for_poster(&MangaId::from_strings("source".into(), "a".into()));
+        std::fs::create_dir_all(poster.parent().unwrap()).unwrap();
+        std::fs::write(&poster, b"x").unwrap();
+
+        let notifications = crate::usecases::get_notifications(&database, &storage)
+            .await
+            .unwrap();
+        let order: Vec<_> = notifications
+            .iter()
+            .map(|n| n.chapter_id.manga_id().value().as_str())
+            .collect();
+        assert_eq!(order, ["b", "a"]);
+        assert_eq!(
+            notifications[0]
+                .manga_cover
+                .as_ref()
+                .map(|url| url.as_str()),
+            Some("https://x/b.jpg")
+        );
+        assert_eq!(
+            notifications[1].manga_cover,
+            crate::util::path_to_file_url(&poster)
+        );
+    }
+
+    #[tokio::test]
+    async fn upsert_cached_chapter_informations_chunks_at_sqlite_bind_limit() {
+        let (_directory, database) = test_database().await;
         let manga_id = MangaId::from_strings("source".to_string(), "manga".to_string());
         let chapters = (0..(BIND_LIMIT / 12 + 1))
             .map(|index| chapter_information(&manga_id, &index.to_string(), "en"))
@@ -3603,10 +3847,7 @@ mod tests {
 
     #[tokio::test]
     async fn upsert_cached_chapter_informations_refreshes_language() {
-        let directory = tempdir().unwrap();
-        let database = Database::new(&directory.path().join("database.sqlite"))
-            .await
-            .unwrap();
+        let (_directory, database) = test_database().await;
         let manga_id = MangaId::from_strings("source".to_string(), "manga".to_string());
 
         database

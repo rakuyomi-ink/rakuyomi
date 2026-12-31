@@ -178,25 +178,6 @@ fn calculate_recent_interval(ts: &[f64], n_last: usize) -> Option<f64> {
         Some(sum_diff / count as f64)
     }
 }
-// /// Estimate initial MA(1) using lag-1 autocovariance (simple)
-// fn simple_ma1_initial(diff: &[f64]) -> f64 {
-//     if diff.len() < 3 {
-//         return 0.0;
-//     }
-//     let n = diff.len();
-//     let mu = mean(diff);
-//     let mut num = 0.0;
-//     let mut den = 0.0;
-//     for t in 1..n {
-//         num += (diff[t] - mu) * (diff[t - 1] - mu);
-//         den += (diff[t - 1] - mu).powi(2);
-//     }
-//     let rho = if den.abs() < 1e-12 { 0.0 } else { num / den };
-//     // Rough relation AR(1) autocorrelation -> MA(1)
-//     let theta = 0.5 * rho; // conservative
-//     theta.clamp(-0.98, 0.98)
-// }
-
 /// PUBLIC API
 /// Fit ARIMA model from ChapterInformation Vec.
 /// Returns Option<ArimaModel> if fit successful.
@@ -235,7 +216,6 @@ pub fn fit_arima_from_chapters(
     // AR init using lag-1 autocorrelation
     if spec.p >= 1 {
         ar_init[0] = simple_autoregressive_initial(&diff);
-        // ma_init[0] = simple_ma1_initial(&diff);
         if spec.p == 2 {
             ar_init[1] = 0.0;
         }
@@ -614,21 +594,25 @@ mod tests {
     use crate::model::ChapterId;
 
     use super::*;
+    fn chapter(number: Option<f32>, last_updated: Option<i64>) -> ChapterInformation {
+        ChapterInformation {
+            chapter_number: number,
+            last_updated,
+            id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
+            title: Some("".to_owned()),
+            scanlator: Some("".to_owned()),
+            volume_number: Some(1.0),
+            thumbnail: None,
+            lang: None,
+            url: None,
+            locked: None,
+        }
+    }
+
     fn build_chapters(nums: Vec<Option<f32>>, ts: Vec<Option<i64>>) -> Vec<ChapterInformation> {
         nums.into_iter()
-            .zip(ts.into_iter())
-            .map(|(cn, ts)| ChapterInformation {
-                chapter_number: cn,
-                last_updated: ts,
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            })
+            .zip(ts)
+            .map(|(cn, ts)| chapter(cn, ts))
             .collect()
     }
 
@@ -666,71 +650,13 @@ mod tests {
     #[test]
     fn test_preprocess_sorting() {
         let chapters = vec![
-            ChapterInformation {
-                chapter_number: Some(2.0),
-                last_updated: Some(200),
-
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            },
-            ChapterInformation {
-                chapter_number: None,
-                last_updated: Some(100),
-
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            },
-            ChapterInformation {
-                chapter_number: Some(1.0),
-                last_updated: Some(150),
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            },
-            ChapterInformation {
-                chapter_number: Some(2.0),
-                last_updated: Some(250),
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            },
-            ChapterInformation {
-                chapter_number: None,
-                last_updated: None,
-                id: ChapterId::from_strings("".to_owned(), "".to_owned(), "".to_owned()),
-                title: Some("".to_owned()),
-                scanlator: Some("".to_owned()),
-                volume_number: Some(1.0),
-                thumbnail: None,
-                lang: None,
-                url: None,
-                locked: None,
-            },
+            chapter(Some(2.0), Some(200)),
+            chapter(None, Some(100)),
+            chapter(Some(1.0), Some(150)),
+            chapter(Some(2.0), Some(250)),
+            chapter(None, None),
         ];
         let ts = timestamps_from_chapters(&chapters, None).unwrap();
-        assert!(ts.windows(2).all(|w| w[0] <= w[1]));
-        assert!(ts.len() >= 3);
+        assert_eq!(ts, vec![100, 150, 200, 250]);
     }
 }

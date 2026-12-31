@@ -36,5 +36,21 @@ pub use app::{build_router, build_state, init_logging, log_startup, run, serve};
 pub use error::{AppError, ErrorResponse};
 pub use listener::{pick_listener, ResolvedListener};
 
+const MAX_WORKER_THREADS: usize = 4;
+const MAX_BLOCKING_THREADS: usize = 32;
+
+pub fn build_runtime(thread_name: &'static str) -> std::io::Result<tokio::runtime::Runtime> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MAX_WORKER_THREADS);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .enable_all()
+        .thread_name(thread_name)
+        .build()
+}
+
 #[cfg(feature = "ffi")]
 pub mod jni;

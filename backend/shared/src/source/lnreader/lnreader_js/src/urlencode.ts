@@ -1,10 +1,3 @@
-// urlencode (callable module) -- local replacement for the `urlencode` npm
-// package. The package pulled in iconv-lite (and transitively safer-buffer and
-// the whole node stream/buffer/events polyfill stack) for non-UTF-8 charsets;
-// that was ~46% of the bundle for an API that plugins only use as
-// `urlencode(query)`. Behavior matches urlencode@2.0.0 for the UTF-8 path
-// byte-for-byte; non-UTF-8 charsets are rejected instead of silently
-// producing wrong output.
 
 function isUTF8(charset?: string): boolean {
   if (!charset) return true;
@@ -183,9 +176,6 @@ export function stringify(
   return `${prefix}=${encodeComponent(objValue, charset)}`;
 }
 
-// The npm package exports the `encode` function itself as the module default,
-// with `encode`/`decode`/`parse`/`stringify` as properties; plugins call both
-// `urlencode(query)` and occasionally `urlencode.decode(...)`.
 const urlencode = Object.assign(
   function urlencode(str: unknown, charset?: string): string {
     return encode(str, charset);

@@ -1,5 +1,3 @@
-// Minimal Node-style Buffer used by the bundled packages and some plugins.
-// Index access goes through a Proxy, mirroring the previous plain-JS shim.
 
 import { bytesToStr, strToBytes, toBytes } from "./b64";
 

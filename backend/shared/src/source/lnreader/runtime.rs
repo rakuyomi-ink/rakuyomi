@@ -403,12 +403,14 @@ fn host_fetch(ctx: Ctx<'_>, url: String, init_json: String) -> rquickjs::Result<
     do_fetch(url, &init_json).map_err(|e| Exception::throw_message(&ctx, &format!("{:#}", e)))
 }
 
+fn worker_client() -> Result<reqwest::Client> {
+    crate::tls::shared_client(Duration::from_secs(60), None, None)
+        .context("failed to build HTTP client")
+}
+
 fn do_fetch(url: String, init_json: &str) -> Result<String> {
     let init: Value = serde_json::from_str(init_json).unwrap_or(Value::Null);
-    let client = crate::tls::client_builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .context("failed to build HTTP client")?;
+    let client = worker_client()?;
 
     let method = init
         .get("method")
@@ -499,24 +501,8 @@ fn do_fetch(url: String, init_json: &str) -> Result<String> {
 
     // Apply the same per-domain user-agent / cookie overrides as the WASM
     // sources, so that cookie-synced sessions work for LNReader plugins too.
-    if let Some(host) = request.url().host_str() {
-        let (override_ua, cookie_value) =
-            crate::cookie_store::get_user_agent_and_cookie_header(host);
-        if let Some(ua) = override_ua {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&ua) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::USER_AGENT, header);
-            }
-        }
-        if let Some(cookies) = cookie_value {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&cookies) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::COOKIE, header);
-            }
-        }
-    }
+    let request_url = request.url().clone();
+    let _ = crate::cookie_store::apply_request_overrides(&request_url, request.headers_mut());
 
     // `client.execute` synchronously sets up the per-request timeout timers,
     // so it must run inside the reactor too.

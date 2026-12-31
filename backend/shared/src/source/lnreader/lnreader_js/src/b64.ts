@@ -1,6 +1,3 @@
-// Byte/base64/hex helpers and TextEncoder/TextDecoder. Base64 is delegated
-// to the native `atob`/`btoa` host globals so the plugin runtime stays
-// dependency-free.
 
 export function b64Encode(bytes: Uint8Array): string {
   let out = "";
@@ -58,7 +55,6 @@ export function strToBytes(str: string, encoding?: string): Uint8Array {
   }
   if (encoding === "base64") return b64Decode(str);
   if (encoding === "hex") return hexToBytes(str);
-  // latin1 / binary / ascii: byte per char
   const bytes = new Uint8Array(str.length);
   for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i) & 255;
   return bytes;

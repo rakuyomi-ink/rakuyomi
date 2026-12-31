@@ -10,59 +10,16 @@
 //! cargo test -p shared --test aidoku_mangaplus_issue325 -- --ignored --nocapture
 //! ```
 
-use std::{path::PathBuf, sync::Arc};
+mod common;
 
 use shared::{
-    model::SourceId, settings::Settings, source::SourceBackend, source_manager::SourceManager, tls,
+    settings::Settings, source_manager::SourceManager, tls,
     util::request_with_forced_referer_from_request,
 };
 use tokio_util::sync::CancellationToken;
 
 const INDEX_URL: &str = "https://aidoku-community.github.io/sources/index.min.json";
 const SOURCE_ID: &str = "multi.mangaplus";
-
-fn http() -> reqwest::Client {
-    tls::client_builder().build().unwrap()
-}
-
-async fn download_aix(dir: &PathBuf) -> PathBuf {
-    let client = http();
-    let bytes = client
-        .get(INDEX_URL)
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let index: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let sources = index["sources"].as_array().unwrap();
-    let entry = sources
-        .iter()
-        .find(|s| s["id"].as_str() == Some(SOURCE_ID))
-        .unwrap_or_else(|| panic!("{SOURCE_ID} not found in index"));
-
-    let base = INDEX_URL
-        .rsplit_once('/')
-        .map(|(base, _)| base)
-        .unwrap_or(INDEX_URL);
-    let download_url = format!("{}/{}", base, entry["downloadURL"].as_str().unwrap());
-    eprintln!("downloading {SOURCE_ID} from {download_url}");
-
-    let bytes = client
-        .get(&download_url)
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    eprintln!("downloaded {} bytes", bytes.len());
-
-    let file = dir.join(format!("{SOURCE_ID}.aix"));
-    std::fs::write(&file, &bytes).unwrap();
-    file
-}
 
 #[tokio::test]
 #[ignore = "live network test; run with --ignored"]
@@ -74,35 +31,18 @@ async fn mangaplus_page_list_issue325() {
     std::fs::create_dir_all(&dir).unwrap();
 
     // 1. Download the .aix file.
-    let file = download_aix(&dir).await;
+    let file = common::download_aidoku_aix(INDEX_URL, SOURCE_ID, &dir).await;
 
     // 2. Install the source.
     let mut manager = SourceManager::from_folder(dir, Settings::default()).unwrap();
-    let arc_manager = Arc::new(tokio::sync::Mutex::new(manager.clone()));
-    manager
-        .install_source(
-            &SourceId::new(SOURCE_ID.to_string()),
-            std::fs::read(&file).unwrap(),
-            "issue325-test".into(),
-            &arc_manager,
-        )
-        .unwrap();
-
-    let source = manager
-        .sources_by_id
-        .get(&SourceId::new(SOURCE_ID.to_string()))
-        .unwrap()
-        .clone();
+    let source = common::install_aidoku_source(&mut manager, SOURCE_ID, &file, "issue325-test");
 
     // 3. Get manga list via home/popular (triggers ensure_booted + SDK detection).
     let token = CancellationToken::new();
     let mangas = tokio::task::spawn_blocking({
         let source = source.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             eprintln!("next_sdk={}", backend.next_sdk);
             let result = backend.get_manga_list(
                 token,
@@ -136,14 +76,9 @@ async fn mangaplus_page_list_issue325() {
         "MangaPlus must be detected as process_page_image after boot"
     );
     assert!(
-        match &source.backend {
-            SourceBackend::Aidoku(backend) => backend
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .features
-                .process_page_image(),
-            _ => panic!("not an aidoku source"),
-        },
+        common::aidoku_backend(&source)
+            .features
+            .process_page_image(),
         "inner BlockingSource must detect process_page_image for MangaPlus"
     );
 
@@ -152,10 +87,7 @@ async fn mangaplus_page_list_issue325() {
     let search_result = tokio::task::spawn_blocking({
         let source = source.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             let result = backend.search_mangas(token, "one piece".to_string(), 1);
             match &result {
                 Ok((m, h)) => eprintln!("search: {} results, has_next={}", m.len(), h),
@@ -180,10 +112,7 @@ async fn mangaplus_page_list_issue325() {
     let chapters = tokio::task::spawn_blocking({
         let source = source.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             let token = CancellationToken::new();
             let result = backend.get_chapter_list(token, manga_id);
             match &result {
@@ -211,10 +140,7 @@ async fn mangaplus_page_list_issue325() {
     let pages = tokio::task::spawn_blocking({
         let source = source.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             let token = CancellationToken::new();
             let result = backend.get_page_list(token, manga_id, chapter_id, chapter_num);
             match &result {
@@ -273,10 +199,7 @@ async fn mangaplus_page_list_issue325() {
                 let url = url.clone();
                 let ctx = ctx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut backend = match &source.backend {
-                        SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                        _ => panic!("not an aidoku source"),
-                    };
+                    let mut backend = common::aidoku_backend(&source);
                     backend.get_image_request(url, ctx)
                 })
                 .await
@@ -300,10 +223,7 @@ async fn mangaplus_page_list_issue325() {
                 let raw = raw_bytes.clone();
                 let ctx = ctx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut backend = match &source.backend {
-                        SourceBackend::Aidoku(s) => s.lock().unwrap(),
-                        _ => panic!("not an aidoku source"),
-                    };
+                    let mut backend = common::aidoku_backend(&source);
                     backend.process_page_image(
                         CancellationToken::new(),
                         (url, req_headers),

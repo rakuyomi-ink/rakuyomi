@@ -190,6 +190,26 @@ pub fn get_user_agent_and_cookie_header_for_url(url: &Url) -> (Option<String>, O
         .unwrap_or((None, None))
 }
 
+/// Applies the stored User-Agent and Cookie overrides to an outgoing request
+/// and returns the header values that were actually inserted.
+pub fn apply_request_overrides(
+    url: &Url,
+    headers: &mut reqwest::header::HeaderMap,
+) -> (Option<String>, Option<String>) {
+    let (override_ua, cookie_value) = get_user_agent_and_cookie_header_for_url(url);
+    let applied_ua = override_ua.and_then(|ua| {
+        let header = reqwest::header::HeaderValue::from_str(&ua).ok()?;
+        headers.insert(reqwest::header::USER_AGENT, header);
+        Some(ua)
+    });
+    let applied_cookies = cookie_value.and_then(|cookies| {
+        let header = reqwest::header::HeaderValue::from_str(&cookies).ok()?;
+        headers.insert(reqwest::header::COOKIE, header);
+        Some(cookies)
+    });
+    (applied_ua, applied_cookies)
+}
+
 /// The effect of one `Set-Cookie` header on the store: upsert an entry under
 /// its effective domain key, or drop every entry with a given name.
 #[derive(Debug)]
@@ -484,13 +504,6 @@ pub fn save_cookies_to_disk() {
     let _ = store.save_to_file(Path::new(path));
 }
 
-pub fn get_sync_hash() -> Option<String> {
-    SYNC_HASH
-        .get()
-        .and_then(|s| s.read().ok())
-        .and_then(|h| h.clone())
-}
-
 impl CookieStoreData {
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let file = std::fs::File::open(path)
@@ -559,6 +572,20 @@ pub struct SyncCookieData {
     pub user_agent: Option<String>,
 }
 
+fn authed_client(timeout_secs: u64, api_token: Option<&str>) -> Result<reqwest::Client> {
+    let mut builder = client_builder().timeout(std::time::Duration::from_secs(timeout_secs));
+    if let Some(token) = api_token {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                .context("invalid API token")?,
+        );
+        builder = builder.default_headers(headers);
+    }
+    Ok(builder.build()?)
+}
+
 pub async fn sync_all_cookies(
     server_url: &str,
     chat_id: i64,
@@ -577,17 +604,7 @@ pub async fn sync_all_cookies(
     {
         url.query_pairs_mut().append_pair("hash", &h);
     }
-    let mut client_builder = client_builder().timeout(std::time::Duration::from_secs(30));
-    if let Some(token) = api_token {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-                .context("invalid API token")?,
-        );
-        client_builder = client_builder.default_headers(headers);
-    }
-    let client = client_builder.build()?;
+    let client = authed_client(30, api_token)?;
     let resp = client
         .get(url)
         .send()
@@ -665,17 +682,7 @@ pub async fn notify_cookie_needs_update(
         .append_pair("chat_id", &chat_id.to_string())
         .append_pair("device", device_name)
         .append_pair("url", request_url);
-    let mut client_builder = client_builder().timeout(std::time::Duration::from_secs(10));
-    if let Some(token) = api_token {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-                .context("invalid API token")?,
-        );
-        client_builder = client_builder.default_headers(headers);
-    }
-    let client = client_builder.build()?;
+    let client = authed_client(10, api_token)?;
     client.get(url).send().await?.error_for_status()?;
     Ok(())
 }
@@ -1112,8 +1119,8 @@ mod tests {
             .map(|s| s.get_cookies_for_domain("example.com").len())
             .unwrap();
         assert_eq!(cookies, 1);
-        global_cookie_store()
-            .and_then(|s| s.write().ok())
-            .map(|mut s| s.clear());
+        if let Some(mut store) = global_cookie_store().and_then(|s| s.write().ok()) {
+            store.clear();
+        }
     }
 }

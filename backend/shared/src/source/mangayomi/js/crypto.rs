@@ -191,12 +191,6 @@ pub fn unpack_js(packed: &str) -> String {
     unpacked.unwrap_or_default()
 }
 
-/// Unpacks the first matching packed block, or `None` when the input is not
-/// packed (the app returns an empty string in that case).
-pub fn unpack_js_opt(packed: &str) -> Option<String> {
-    unpack_one(packed)
-}
-
 fn unpack_one(script_block: &str) -> Option<String> {
     let extract =
         regex::Regex::new(r#"[}]\('(.*)', *(\d+), *(\d+), *'(.*?)'[.]split\('\|'\)"#).ok()?;

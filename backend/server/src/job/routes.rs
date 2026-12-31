@@ -2,7 +2,7 @@ use crate::{job::State, AppError};
 use anyhow::anyhow;
 use axum::{
     extract::{Path, State as StateExtractor},
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -19,10 +19,8 @@ use crate::state::State as AppState;
 
 use super::{
     download_chapter::DownloadChapterJob,
-    download_scanlator_chapters::{DownloadScanlatorChaptersJob, ScanlatorFilter},
-    download_unread_chapters::DownloadUnreadChaptersJob,
-    refresh_library_chapters::RefreshLibraryChaptersJob,
-    refresh_library_details::RefreshLibraryDetailsJob,
+    download_chapters::DownloadChaptersJob,
+    refresh_library::{RefreshLibraryJob, RefreshTarget},
     state::Job,
 };
 
@@ -49,8 +47,7 @@ pub fn routes() -> Router<AppState> {
             "/jobs/refresh-library-details",
             post(create_refresh_library_details_job),
         )
-        .route("/jobs/{id}", get(get_job))
-        .route("/jobs/{id}", delete(cancel_job))
+        .route("/jobs/{id}", get(get_job).delete(cancel_job))
 }
 
 #[derive(Deserialize)]
@@ -58,7 +55,6 @@ struct CreateDownloadChapterJobBody {
     source_id: String,
     manga_id: String,
     chapter_id: String,
-    // chapter_num: Option<f64>,
     current_chapter_id: Option<String>,
 }
 
@@ -81,9 +77,8 @@ async fn create_download_chapter_job(
     Json(body): Json<CreateDownloadChapterJobBody>,
 ) -> Result<Json<Uuid>, AppError> {
     let id = Uuid::new_v4();
-    // let chapter_num = body.chapter_num;
     let chapter_storage = chapter_storage.lock().await.clone();
-    let settings = settings.lock().await;
+    let settings = settings.lock().await.clone();
     let current_chapter_id = if let Some(v) = body.current_chapter_id.clone() {
         Some(ChapterId::from_strings(
             body.source_id.clone(),
@@ -128,6 +123,45 @@ impl From<CreateDownloadUnreadChaptersJobBody> for MangaId {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn spawn_download_chapters_job(
+    source_manager: std::sync::Arc<tokio::sync::Mutex<shared::source_manager::SourceManager>>,
+    database: std::sync::Arc<shared::database::Database>,
+    chapter_storage: std::sync::Arc<tokio::sync::Mutex<shared::chapter_storage::ChapterStorage>>,
+    settings: std::sync::Arc<tokio::sync::Mutex<shared::settings::Settings>>,
+    job_registry: std::sync::Arc<futures::lock::Mutex<std::collections::HashMap<Uuid, RunningJob>>>,
+    manga_id: MangaId,
+    filter: ChaptersToDownloadFilter,
+    langs: Vec<String>,
+    running_job: impl FnOnce(DownloadChaptersJob) -> RunningJob,
+) -> Result<Json<Uuid>, AppError> {
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let source = {
+        let sm = source_manager.lock().await;
+        sm.get_by_id(manga_id.source_id())
+            .ok_or(AppError::SourceNotFound)?
+            .clone()
+    };
+    let settings = settings.lock().await.clone();
+
+    let id = Uuid::new_v4();
+    let job = DownloadChaptersJob::spawn_new(
+        source,
+        database,
+        chapter_storage,
+        manga_id,
+        filter,
+        langs,
+        settings.concurrent_requests_pages.unwrap_or(4),
+        settings.optimize_image,
+        settings.chapter_title_format,
+    );
+
+    job_registry.lock().await.insert(id, running_job(job));
+
+    Ok(Json(id))
+}
+
 async fn create_download_unread_chapters_job(
     StateExtractor(AppState {
         source_manager,
@@ -147,34 +181,18 @@ async fn create_download_unread_chapters_job(
     };
     let manga_id = MangaId::from(body);
 
-    let chapter_storage = chapter_storage.lock().await.clone();
-    let source = {
-        let sm = source_manager.lock().await;
-        sm.get_by_id(manga_id.source_id())
-            .ok_or(AppError::SourceNotFound)?
-            .clone()
-    };
-    let settings = settings.lock().await;
-
-    let id = Uuid::new_v4();
-    let job = DownloadUnreadChaptersJob::spawn_new(
-        source,
+    spawn_download_chapters_job(
+        source_manager,
         database,
         chapter_storage,
+        settings,
+        job_registry,
         manga_id,
         filter,
         langs,
-        settings.concurrent_requests_pages.unwrap_or(4),
-        settings.optimize_image,
-        settings.chapter_title_format,
-    );
-
-    job_registry
-        .lock()
-        .await
-        .insert(id, RunningJob::UnreadChapters(job));
-
-    Ok(Json(id))
+        RunningJob::UnreadChapters,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -212,34 +230,18 @@ async fn create_download_specific_chapters_job(
     let filter = ChaptersToDownloadFilter::SpecificChapters(body.chapter_ranges.clone());
     let manga_id = MangaId::from(body);
 
-    let chapter_storage = chapter_storage.lock().await.clone();
-    let source = {
-        let sm = source_manager.lock().await;
-        sm.get_by_id(manga_id.source_id())
-            .ok_or(AppError::SourceNotFound)?
-            .clone()
-    };
-    let settings = settings.lock().await;
-
-    let id = Uuid::new_v4();
-    let job = DownloadUnreadChaptersJob::spawn_new(
-        source,
+    spawn_download_chapters_job(
+        source_manager,
         database,
         chapter_storage,
+        settings,
+        job_registry,
         manga_id,
         filter,
         langs,
-        settings.concurrent_requests_pages.unwrap_or(4),
-        settings.optimize_image,
-        settings.chapter_title_format,
-    );
-
-    job_registry
-        .lock()
-        .await
-        .insert(id, RunningJob::UnreadChapters(job));
-
-    Ok(Json(id))
+        RunningJob::UnreadChapters,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -269,41 +271,25 @@ async fn create_download_scanlator_chapters_job(
     Json(body): Json<CreateDownloadScanlatorChaptersJobBody>,
 ) -> Result<Json<Uuid>, AppError> {
     let langs = body.langs.to_owned().unwrap_or_default();
-    let scanlator_filter = ScanlatorFilter {
-        amount: body.amount,
+    let filter = ChaptersToDownloadFilter::ScanlatorChapters {
         scanlator: body.scanlator.to_owned(),
+        amount: body.amount,
     };
 
     let manga_id = MangaId::from(body);
 
-    let chapter_storage = chapter_storage.lock().await.clone();
-    let source = {
-        let sm = source_manager.lock().await;
-        sm.get_by_id(manga_id.source_id())
-            .ok_or(AppError::SourceNotFound)?
-            .clone()
-    };
-    let settings = settings.lock().await;
-
-    let id = Uuid::new_v4();
-    let job = DownloadScanlatorChaptersJob::spawn_new(
-        source,
+    spawn_download_chapters_job(
+        source_manager,
         database,
         chapter_storage,
+        settings,
+        job_registry,
         manga_id,
-        scanlator_filter,
+        filter,
         langs,
-        settings.concurrent_requests_pages.unwrap_or(4),
-        settings.optimize_image,
-        settings.chapter_title_format,
-    );
-
-    job_registry
-        .lock()
-        .await
-        .insert(id, RunningJob::ScanlatorChapters(job));
-
-    Ok(Json(id))
+        RunningJob::ScanlatorChapters,
+    )
+    .await
 }
 
 async fn create_refresh_library_chapters_job(
@@ -315,7 +301,7 @@ async fn create_refresh_library_chapters_job(
     StateExtractor(State { job_registry }): StateExtractor<State>,
 ) -> Result<Json<Uuid>, AppError> {
     let id = Uuid::new_v4();
-    let job = RefreshLibraryChaptersJob::spawn_new(source_manager, database);
+    let job = RefreshLibraryJob::spawn_new(source_manager, database, RefreshTarget::Chapters);
 
     job_registry
         .lock()
@@ -336,7 +322,11 @@ async fn create_refresh_library_details_job(
 ) -> Result<Json<Uuid>, AppError> {
     let id = Uuid::new_v4();
     let chapter_storage = chapter_storage.lock().await.clone();
-    let job = RefreshLibraryDetailsJob::spawn_new(source_manager, database, chapter_storage);
+    let job = RefreshLibraryJob::spawn_new(
+        source_manager,
+        database,
+        RefreshTarget::Details(chapter_storage),
+    );
 
     job_registry
         .lock()
@@ -355,16 +345,14 @@ async fn get_job(
     StateExtractor(State { job_registry }): StateExtractor<State>,
     Path(GetJobParams { id }): Path<GetJobParams>,
 ) -> Result<Json<JobDetail>, AppError> {
+    let mut job_registry = job_registry.lock().await;
     let job = job_registry
-        .lock()
-        .await
-        .remove(&id)
+        .get(&id)
         .ok_or_else(|| anyhow!("couldn't find job"))?;
 
-    let (detail, incomplete_job) = JobDetail::from_job(job).await;
-
-    if let Some(incomplete_job) = incomplete_job {
-        job_registry.lock().await.insert(id, incomplete_job);
+    let detail = JobDetail::from_job(job).await;
+    if !matches!(detail, JobDetail::Pending(_)) {
+        job_registry.remove(&id);
     }
 
     Ok(Json(detail))
@@ -381,10 +369,10 @@ async fn cancel_job(
 
     match job {
         RunningJob::Chapter(job) => job.cancel().await?,
-        RunningJob::UnreadChapters(job) => job.cancel().await?,
-        RunningJob::ScanlatorChapters(job) => job.cancel().await?,
-        RunningJob::LibraryChapters(job) => job.cancel().await?,
-        RunningJob::LibraryDetails(job) => job.cancel().await?,
+        RunningJob::UnreadChapters(job) | RunningJob::ScanlatorChapters(job) => {
+            job.cancel().await?
+        }
+        RunningJob::LibraryChapters(job) | RunningJob::LibraryDetails(job) => job.cancel().await?,
     };
 
     Ok(Json(()))

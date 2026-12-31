@@ -1,6 +1,6 @@
 use crate::model::{listing_response, Manga};
 use axum::extract::{Path, State as StateExtractor};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::Deserialize;
 use shared::model::MangaId;
@@ -11,12 +11,15 @@ use crate::AppError;
 
 pub fn routes() -> Router<State> {
     Router::new()
-        .route("/playlists", get(get_playlists))
-        .route("/playlists", post(create_playlist))
-        .route("/playlists/{id}", delete(delete_playlist))
-        .route("/playlists/{id}", put(rename_playlist))
-        .route("/playlists/{id}/mangas", get(get_mangas_in_playlist))
-        .route("/playlists/{id}/mangas", post(add_manga_to_playlist))
+        .route("/playlists", get(get_playlists).post(create_playlist))
+        .route(
+            "/playlists/{id}",
+            delete(delete_playlist).put(rename_playlist),
+        )
+        .route(
+            "/playlists/{id}/mangas",
+            get(get_mangas_in_playlist).post(add_manga_to_playlist),
+        )
         .route(
             "/playlists/{id}/mangas/{source_id}/{manga_id}",
             delete(remove_manga_from_playlist),
@@ -79,24 +82,19 @@ async fn get_mangas_in_playlist(
     }): StateExtractor<State>,
     Path(params): Path<PlaylistIdPath>,
 ) -> Result<Json<Vec<Manga>>, AppError> {
-    // Chapter storage before settings, the order every route locks them in.
-    let chapter_storage = chapter_storage.lock().await;
-    let settings = settings.lock().await;
-    let library_sorting_mode = &settings.library_sorting_mode;
+    let settings = settings.lock().await.clone();
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let source_manager = source_manager.lock().await.clone();
 
     let mangas = usecases::get_mangas_in_playlist(
         &database,
         params.id,
-        &*source_manager.lock().await,
-        library_sorting_mode,
+        &source_manager,
+        &settings.library_sorting_mode,
     )
     .await?;
 
-    Ok(listing_response(
-        mangas,
-        settings.library_view_mode,
-        &chapter_storage,
-    ))
+    Ok(listing_response(mangas, settings.library_view_mode, &chapter_storage).await)
 }
 
 #[derive(Deserialize)]

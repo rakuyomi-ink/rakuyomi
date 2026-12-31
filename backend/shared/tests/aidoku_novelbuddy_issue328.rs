@@ -6,11 +6,9 @@
 //! cargo test -p shared --test aidoku_novelbuddy_issue328 -- --ignored --nocapture
 //! ```
 
-use std::sync::Arc;
+mod common;
 
-use shared::{
-    model::SourceId, settings::Settings, source::SourceBackend, source_manager::SourceManager, tls,
-};
+use shared::{settings::Settings, source_manager::SourceManager};
 use tokio_util::sync::CancellationToken;
 
 const INDEX_URL: &str = "https://aidoku-community.github.io/sources/index.min.json";
@@ -19,62 +17,17 @@ const SOURCE_ID: &str = "en.novelbuddy";
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live network test; run with --ignored"]
 async fn novelbuddy_chapter_contains_text_issue328() {
-    let client = tls::client_builder().build().unwrap();
-    let index: serde_json::Value = client
-        .get(INDEX_URL)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let entry = index["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|source| source["id"].as_str() == Some(SOURCE_ID))
-        .unwrap();
-    let download_url = format!(
-        "https://aidoku-community.github.io/sources/{}",
-        entry["downloadURL"].as_str().unwrap()
-    );
-    let bytes = client
-        .get(download_url)
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-
     let dir = std::env::temp_dir().join("rakuyomi-issue328-novelbuddy");
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(format!("{SOURCE_ID}.aix"));
-    std::fs::write(&file, &bytes).unwrap();
+    let file = common::download_aidoku_aix(INDEX_URL, SOURCE_ID, &dir).await;
 
     let mut manager = SourceManager::from_folder(dir, Settings::default()).unwrap();
-    let arc_manager = Arc::new(tokio::sync::Mutex::new(manager.clone()));
-    manager
-        .install_source(
-            &SourceId::new(SOURCE_ID.to_string()),
-            bytes.to_vec(),
-            "issue328-test".into(),
-            &arc_manager,
-        )
-        .unwrap();
-    let source = manager
-        .sources_by_id
-        .get(&SourceId::new(SOURCE_ID.to_string()))
-        .unwrap()
-        .clone();
+    let source = common::install_aidoku_source(&mut manager, SOURCE_ID, &file, "issue328-test");
 
     let mangas = tokio::task::spawn_blocking({
         let source = source.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(source) => source.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             backend
                 .get_manga_list(
                     CancellationToken::new(),
@@ -95,10 +48,7 @@ async fn novelbuddy_chapter_contains_text_issue328() {
         let source = source.clone();
         let manga_id = mangas[0].id.clone();
         move || {
-            let mut backend = match &source.backend {
-                SourceBackend::Aidoku(source) => source.lock().unwrap(),
-                _ => panic!("not an aidoku source"),
-            };
+            let mut backend = common::aidoku_backend(&source);
             backend
                 .get_chapter_list(CancellationToken::new(), manga_id)
                 .unwrap()
@@ -110,10 +60,7 @@ async fn novelbuddy_chapter_contains_text_issue328() {
 
     let chapter = chapters[0].clone();
     let pages = tokio::task::spawn_blocking(move || {
-        let mut backend = match &source.backend {
-            SourceBackend::Aidoku(source) => source.lock().unwrap(),
-            _ => panic!("not an aidoku source"),
-        };
+        let mut backend = common::aidoku_backend(&source);
         backend
             .get_page_list(
                 CancellationToken::new(),

@@ -1,6 +1,3 @@
-// The app's `Client` (eval/javascript/b_client.dart): HTTP requests through
-// the host bridge. Argument arrays mirror the app's bridge calls exactly
-// (`get` carries no body element; the mutating methods do).
 
 interface ResponseBody {
     body?: string;

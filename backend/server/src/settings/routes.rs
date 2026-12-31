@@ -1,6 +1,6 @@
 use anyhow::Context;
 use axum::extract::{Path, State as StateExtractor};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use shared::usecases;
@@ -9,10 +9,11 @@ use shared::usecases::update_settings::UpdateableSettings;
 use crate::state::State;
 use crate::AppError;
 
+use super::save_tracking_snapshot;
+
 pub fn routes() -> Router<State> {
     Router::new()
-        .route("/settings", get(get_settings))
-        .route("/settings", put(update_settings))
+        .route("/settings", get(get_settings).put(update_settings))
         .route("/settings/mount-tmpfs", post(mount_tmpfs))
         .route("/settings/test-proxy", post(test_proxy))
         .route(
@@ -45,11 +46,13 @@ async fn update_settings(
     let mut chapter_storage = chapter_storage.lock().await;
     let mut settings = settings.lock().await;
 
-    // Switch the chapter storage first, and save the settings only once the
-    // new folder is usable: a path that cannot be created must not be
-    // written to the settings file.
+    let default_path = settings_path.parent().map(|home| home.join("downloads"));
+    let requested_path = updateable_settings
+        .storage_path()
+        .cloned()
+        .or_else(|| default_path.clone());
     let previous_path = chapter_storage.downloads_path();
-    if let Some(storage_path) = updateable_settings.storage_path() {
+    if let Some(storage_path) = requested_path.as_ref() {
         chapter_storage
             .set_downloads_folder_path(storage_path.clone())
             .with_context(|| {
@@ -60,12 +63,20 @@ async fn update_settings(
             })?;
     }
 
-    let saved = usecases::update_settings(&mut settings, &settings_path, updateable_settings);
-    if saved.is_err() {
-        // Nothing was saved: keep using the folder the settings file names.
-        let _ = chapter_storage.set_downloads_folder_path(previous_path);
+    if let Err(err) = usecases::update_settings(&mut settings, &settings_path, updateable_settings)
+    {
+        if requested_path.is_some() {
+            if let Err(remount) = chapter_storage.set_downloads_folder_path(previous_path.clone()) {
+                log::error!(
+                    "could not restore the previous storage path with RAM storage: {remount:#}; \
+                     keeping the directory without RAM"
+                );
+                chapter_storage.restore_downloads_path(previous_path);
+            }
+        }
+
+        return Err(err.into());
     }
-    saved?;
 
     shared::tls::set_proxy_url(settings.proxy_url.clone());
     chapter_storage.set_storage_size_limit(settings.storage_size_limit.0);
@@ -85,10 +96,10 @@ async fn validate_tracking_settings(
     }): StateExtractor<State>,
     Json(body): Json<ValidateTrackingRequest>,
 ) -> Result<Json<()>, AppError> {
-    let mut settings = settings.lock().await;
-    usecases::validate_tracking_settings(&mut settings, body.service).await?;
+    let mut snapshot = settings.lock().await.clone();
+    usecases::validate_tracking_settings(&mut snapshot, body.service).await?;
 
-    settings.save_to_file(&settings_path)?;
+    save_tracking_snapshot(&settings, &settings_path, &snapshot).await?;
 
     Ok(Json(()))
 }
@@ -106,10 +117,10 @@ async fn get_tracking_user(
     }): StateExtractor<State>,
     Path(service): Path<shared::model::TrackingService>,
 ) -> Result<Json<TrackingUserResponse>, AppError> {
-    let mut settings = settings.lock().await;
-    let username = usecases::get_tracking_user_info(&mut settings, service).await?;
+    let mut snapshot = settings.lock().await.clone();
+    let username = usecases::get_tracking_user_info(&mut snapshot, service).await?;
 
-    settings.save_to_file(&settings_path)?;
+    save_tracking_snapshot(&settings, &settings_path, &snapshot).await?;
 
     Ok(Json(TrackingUserResponse { username }))
 }
@@ -135,26 +146,18 @@ async fn mount_tmpfs(
     let mut chapter_storage = chapter_storage.lock().await;
     let mut settings = settings.lock().await;
 
+    let mut updated_settings = settings.clone();
+    updated_settings.ram_storage_enabled = enabled;
     if enabled {
         chapter_storage
             .enable_ram(ram_storage_size_mb)
             .map_err(AppError::MountTmpFs)?;
-
-        let mut updated_settings = settings.clone();
-        updated_settings.ram_storage_enabled = enabled;
         updated_settings.ram_storage_size_mb = ram_storage_size_mb;
-        updated_settings.save_to_file(&settings_path)?;
-
-        *settings = updated_settings;
     } else {
         chapter_storage.disable_ram();
-
-        let mut updated_settings = settings.clone();
-        updated_settings.ram_storage_enabled = false;
-        updated_settings.save_to_file(&settings_path)?;
-
-        *settings = updated_settings;
     }
+    updated_settings.save_to_file(&settings_path)?;
+    *settings = updated_settings;
 
     Ok(Json(()))
 }
@@ -197,13 +200,12 @@ async fn start_oauth(
     StateExtractor(State { settings, .. }): StateExtractor<State>,
     Json(body): Json<StartOAuthRequest>,
 ) -> Result<Json<StartOAuthResponse>, AppError> {
-    let (server_url, chat_id, device_name, _api_token) = {
+    let (server_url, chat_id, device_name) = {
         let s = settings.lock().await;
         (
             s.oauth_server_url.clone(),
             s.cookie_sync_chat_id,
             s.cookie_sync_device_name.clone(),
-            s.cookie_sync_api_token.clone(),
         )
     };
 
@@ -259,72 +261,24 @@ async fn poll_oauth_status(
         } => {
             // Save tokens to settings based on service
             if let Some(tokens) = &tokens {
-                let mut settings = settings.lock().await;
-                let access = tokens.access_token.clone();
-                let refresh = tokens.refresh_token.clone();
-
-                match service {
-                    usecases::oauth_bridge::OAuthService::Anilist => {
-                        if let Some(t) = access {
-                            settings.anilist.access_token = Some(t);
-                        }
+                let mut snapshot = settings.lock().await.clone();
+                let tracking_service: shared::model::TrackingService = service.clone().into();
+                let target = snapshot.tracking_settings_mut(tracking_service);
+                if let Some(t) = tokens.access_token.clone() {
+                    target.access_token = Some(t);
+                }
+                if !matches!(service, shared::usecases::OAuthService::Anilist) {
+                    if let Some(t) = tokens.refresh_token.clone() {
+                        target.refresh_token = Some(t);
                     }
-                    usecases::oauth_bridge::OAuthService::MyAnimeList => {
-                        if let Some(t) = access {
-                            settings.myanimelist.access_token = Some(t);
-                        }
-                        if let Some(t) = refresh {
-                            settings.myanimelist.refresh_token = Some(t);
-                        }
-                    }
-                    usecases::oauth_bridge::OAuthService::Shikimori => {
-                        if let Some(t) = access {
-                            settings.shikimori.access_token = Some(t);
-                        }
-                        if let Some(t) = refresh {
-                            settings.shikimori.refresh_token = Some(t);
-                        }
-                    }
-                    usecases::oauth_bridge::OAuthService::Bangumi => {
-                        if let Some(t) = access {
-                            settings.bangumi.access_token = Some(t);
-                        }
-                        if let Some(t) = refresh {
-                            settings.bangumi.refresh_token = Some(t);
-                        }
-                    }
-                    usecases::oauth_bridge::OAuthService::Mangabaka => {
-                        if let Some(t) = access {
-                            settings.mangabaka.access_token = Some(t);
-                        }
-                        if let Some(t) = refresh {
-                            settings.mangabaka.refresh_token = Some(t);
-                        }
-                        if let Some(id) = tokens.client_id.clone() {
-                            settings.mangabaka.client_id = Some(id);
-                        }
+                }
+                if matches!(service, shared::usecases::OAuthService::Mangabaka) {
+                    if let Some(id) = tokens.client_id.clone() {
+                        target.client_id = Some(id);
                     }
                 }
 
-                // Fetch username right away while we have the fresh token
-                let tracking_service = match service {
-                    usecases::oauth_bridge::OAuthService::Anilist => {
-                        shared::model::TrackingService::Anilist
-                    }
-                    usecases::oauth_bridge::OAuthService::MyAnimeList => {
-                        shared::model::TrackingService::MyAnimeList
-                    }
-                    usecases::oauth_bridge::OAuthService::Shikimori => {
-                        shared::model::TrackingService::Shikimori
-                    }
-                    usecases::oauth_bridge::OAuthService::Bangumi => {
-                        shared::model::TrackingService::Bangumi
-                    }
-                    usecases::oauth_bridge::OAuthService::Mangabaka => {
-                        shared::model::TrackingService::Mangabaka
-                    }
-                };
-                match usecases::get_tracking_user_info(&mut settings, tracking_service).await {
+                match usecases::get_tracking_user_info(&mut snapshot, tracking_service).await {
                     Ok(_) => {
                         log::info!("Fetched tracking username after OAuth");
                     }
@@ -333,7 +287,12 @@ async fn poll_oauth_status(
                     }
                 }
 
-                settings.save_to_file(&settings_path)?;
+                let mut live = settings.lock().await;
+                live.merge_tracking_tokens_from(&snapshot);
+                if matches!(service, shared::usecases::OAuthService::Mangabaka) {
+                    live.mangabaka.client_id = snapshot.mangabaka.client_id.clone();
+                }
+                live.save_to_file(&settings_path)?;
             }
 
             Ok(Json(OAuthStatusResponse::Completed { tokens }))

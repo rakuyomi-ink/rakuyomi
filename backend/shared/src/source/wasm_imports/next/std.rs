@@ -24,22 +24,14 @@ pub fn register_std_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
 }
 
 enum ResultContext {
-    // Success,
     InvalidDescriptor,
-    // InvalidBufferSize,
-    // FailedMemoryWrite,
-    // InvalidString,
     InvalidDateString,
 }
 
 impl From<ResultContext> for i32 {
     fn from(result: ResultContext) -> i32 {
         match result {
-            // ResultContext::Success => 0,
             ResultContext::InvalidDescriptor => -1,
-            // Result::InvalidBufferSize => -2,
-            // ResultContext::FailedMemoryWrite => -3,
-            // ResultContext::InvalidString => -4,
             ResultContext::InvalidDateString => -5,
         }
     }
@@ -47,17 +39,21 @@ impl From<ResultContext> for i32 {
 
 macro_rules! serialize_variant {
     ($value:expr, $unwrap_fn:ident) => {{
-        postcard::to_allocvec(
-            &$value
-                .into_iter()
-                .map(|v| v.$unwrap_fn().unwrap())
-                .collect::<Vec<_>>(),
-        )
+        match $value
+            .into_iter()
+            .map(|v| v.$unwrap_fn().ok())
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(items) => Ok::<Vec<u8>, anyhow::Error>(postcard::to_allocvec(&items)?),
+            None => anyhow::bail!("buffer array mixes element types"),
+        }
     }};
 }
 macro_rules! serialize_null {
     ($value:expr) => {{
-        postcard::to_allocvec(&$value.into_iter().map(|_| None::<()>).collect::<Vec<_>>())
+        Ok::<Vec<u8>, anyhow::Error>(postcard::to_allocvec(
+            &$value.into_iter().map(|_| None::<()>).collect::<Vec<_>>(),
+        )?)
     }};
 }
 
@@ -216,12 +212,25 @@ fn utc_offset(_caller: Caller<'_, WasmStore>) -> Result<i64> {
     Ok(Local::now().offset().utc_minus_local() as i64)
 }
 
+enum ParseTimezone {
+    Named(chrono_tz::Tz),
+    Local,
+}
+
+fn parse_timezone(name: &str) -> ParseTimezone {
+    if name == "current" {
+        ParseTimezone::Local
+    } else {
+        ParseTimezone::Named(name.parse().unwrap_or(chrono_tz::UTC))
+    }
+}
+
 #[aidoku_wasm_function]
 fn parse_date(
     _caller: Caller<'_, WasmStore>,
     string: Option<String>,
     format: Option<String>,
-    locale: Option<String>,
+    _locale: Option<String>,
     timezone: Option<String>,
 ) -> Result<F64> {
     let Some(string) = string else {
@@ -230,29 +239,31 @@ fn parse_date(
     let Some(format) = format else {
         return Ok((Into::<i32>::into(ResultContext::InvalidDescriptor) as f64).into());
     };
-    let Some(_locale) = locale else {
-        return Ok((Into::<i32>::into(ResultContext::InvalidDescriptor) as f64).into());
-    };
+
     let Some(timezone) = timezone else {
         return Ok((Into::<i32>::into(ResultContext::InvalidDescriptor) as f64).into());
     };
-
-    let timezone: chrono_tz::Tz = timezone.parse().ok().unwrap_or(chrono_tz::UTC);
+    let timezone = parse_timezone(&timezone);
     let format_string = crate::source::wasm_imports::std::swift_dateformat_to_strptime(&format);
 
-    let Some(date_time) = crate::source::wasm_imports::std::parse_flexible_datetime(
-        &string,
-        &format_string,
-        timezone,
-    )
-    .ok() else {
+    let parsed = match timezone {
+        ParseTimezone::Local => crate::source::wasm_imports::std::parse_flexible_datetime(
+            &string,
+            &format_string,
+            chrono::Local,
+        ),
+        ParseTimezone::Named(timezone) => {
+            crate::source::wasm_imports::std::parse_flexible_datetime(
+                &string,
+                &format_string,
+                timezone,
+            )
+        }
+    };
+
+    let Some(date_time) = parsed.ok() else {
         return Ok((Into::<i32>::into(ResultContext::InvalidDateString) as f64).into());
     };
-    // chrono::NaiveDateTime::parse_from_str(string, &format_string)
-    //     .ok()
-    //     .and_then(|dt| dt.and_local_timezone(timezone).single())
-    //     .context("failed to parse date string in read_date_string")?;
-
     let timestamp = date_time.timestamp() as f64
         + (date_time.timestamp_subsec_nanos() as f64) / (10f64.powi(9));
     Ok(timestamp.into())
@@ -261,4 +272,231 @@ fn parse_date(
 #[aidoku_wasm_function]
 fn print(caller: Caller<'_, WasmStore>, string: Option<String>) -> Result<()> {
     crate::source::wasm_imports::next::env::print(caller, string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use crate::source::source_settings::SourceSettings;
+    use crate::source_manager::SourceManager;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use wasmi::{Engine, Memory, Module, Store};
+
+    const PARSE_DATE_WAT: &str = r#"
+    (module
+      (import "std" "parse_date"
+        (func $parse_date (param i32 i32 i32 i32 i32 i32 i32 i32) (result f64)))
+      (memory (export "memory") 1)
+      (func (export "call_parse_date")
+        (param i32 i32 i32 i32 i32 i32 i32 i32) (result f64)
+        local.get 0
+        local.get 1
+        local.get 2
+        local.get 3
+        local.get 4
+        local.get 5
+        local.get 6
+        local.get 7
+        call $parse_date))
+    "#;
+
+    fn setup_store() -> (Engine, Module, Store<WasmStore>) {
+        let engine = Engine::default();
+        let module = Module::new(
+            &engine,
+            wat::parse_str(PARSE_DATE_WAT).expect("valid wat module"),
+        )
+        .expect("module compiles");
+
+        let source_settings = SourceSettings::new(
+            "test".to_owned(),
+            &[],
+            &HashMap::new(),
+            &Arc::new(tokio::sync::Mutex::new(SourceManager::new(
+                PathBuf::new(),
+                HashMap::new(),
+                Settings::default(),
+            ))),
+        )
+        .expect("source settings");
+
+        let store = Store::new(&engine, WasmStore::default(source_settings));
+        (engine, module, store)
+    }
+
+    fn write_string(memory: &Memory, store: &mut Store<WasmStore>, offset: u32, value: &str) {
+        memory
+            .write(store, offset as usize, value.as_bytes())
+            .expect("write string to wasm memory");
+    }
+
+    fn call_parse_date(date: &str, format: &str, locale: Option<&str>, timezone: &str) -> f64 {
+        let (engine, module, mut store) = setup_store();
+        let mut linker = wasmi::Linker::new(&engine);
+        register_std_imports(&mut linker).expect("std imports register");
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("module instantiates");
+        let memory = instance
+            .get_memory(&store, "memory")
+            .expect("exported memory");
+
+        let (date_ptr, format_ptr, timezone_ptr) = (16u32, 128u32, 256u32);
+        write_string(&memory, &mut store, date_ptr, date);
+        write_string(&memory, &mut store, format_ptr, format);
+        write_string(&memory, &mut store, timezone_ptr, timezone);
+
+        let (locale_offset, locale_len) = match locale {
+            Some(locale) => {
+                write_string(&memory, &mut store, 512u32, locale);
+                (512, locale.len() as i32)
+            }
+            None => (0, 0),
+        };
+
+        let call = instance
+            .get_typed_func::<(i32, i32, i32, i32, i32, i32, i32, i32), f64>(
+                &mut store,
+                "call_parse_date",
+            )
+            .expect("call_parse_date export");
+        call.call(
+            &mut store,
+            (
+                date_ptr as i32,
+                date.len() as i32,
+                format_ptr as i32,
+                format.len() as i32,
+                locale_offset,
+                locale_len,
+                timezone_ptr as i32,
+                timezone.len() as i32,
+            ),
+        )
+        .expect("parse_date call succeeds")
+    }
+
+    struct TzGuard(Option<String>);
+
+    impl TzGuard {
+        fn set(value: &str) -> Self {
+            let previous = std::env::var("TZ").ok();
+            std::env::set_var("TZ", value);
+            Self(previous)
+        }
+    }
+
+    impl Drop for TzGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(previous) => std::env::set_var("TZ", previous),
+                None => std::env::remove_var("TZ"),
+            }
+        }
+    }
+
+    /// aidoku-rs encodes an absent locale as a null pointer with length 0;
+    /// `parse_date` must still parse the date instead of returning -1.
+    #[test]
+    fn parse_date_accepts_absent_locale() {
+        let date = "2023-02-27T06:34:03.000Z";
+        let format = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
+        let timestamp = call_parse_date(date, format, None, "UTC");
+
+        let expected = chrono::DateTime::parse_from_rfc3339(date)
+            .expect("rfc3339 oracle")
+            .timestamp() as f64;
+        assert_eq!(timestamp, expected);
+    }
+
+    #[test]
+    fn parse_date_scales_fractional_seconds() {
+        for (date, format) in [
+            ("2023-02-27T06:34:03.123Z", "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"),
+            (
+                "2023-02-27T06:34:03.617787+00:00",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+            ),
+        ] {
+            let timestamp = call_parse_date(date, format, None, "UTC");
+            let oracle = chrono::DateTime::parse_from_rfc3339(date).expect("rfc3339 oracle");
+            let expected =
+                oracle.timestamp() as f64 + oracle.timestamp_subsec_nanos() as f64 / 10f64.powi(9);
+            assert_eq!(timestamp, expected, "fraction mismatch for {date}");
+        }
+    }
+
+    #[test]
+    fn parse_date_honors_iso_offsets() {
+        let offset_oracle = chrono::DateTime::parse_from_rfc3339("2023-02-27T06:34:03+09:00")
+            .expect("rfc3339 oracle")
+            .timestamp() as f64;
+        let exactly_iso = call_parse_date(
+            "2023-02-27T06:34:03+09:00",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            None,
+            "UTC",
+        );
+        assert_eq!(exactly_iso, offset_oracle);
+        let with_z = call_parse_date(
+            "2023-02-27 06:34:03+09:00",
+            "yyyy-MM-dd HH:mm:ssZ",
+            None,
+            "UTC",
+        );
+        assert_eq!(with_z, offset_oracle);
+
+        let zulu = call_parse_date(
+            "2023-02-27T06:34:03Z",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            None,
+            "America/New_York",
+        );
+        let zulu_oracle = chrono::DateTime::parse_from_rfc3339("2023-02-27T06:34:03Z")
+            .expect("rfc3339 oracle")
+            .timestamp() as f64;
+        assert_eq!(zulu, zulu_oracle);
+    }
+
+    #[test]
+    fn parse_date_current_uses_local_timezone() {
+        let _guard = TzGuard::set("JST-9");
+        let timestamp = call_parse_date(
+            "2023-02-27T06:34:03",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            None,
+            "current",
+        );
+        let expected = chrono::DateTime::parse_from_rfc3339("2023-02-26T21:34:03Z")
+            .expect("rfc3339 oracle")
+            .timestamp() as f64;
+        assert_eq!(timestamp, expected);
+    }
+
+    #[test]
+    fn parse_timezone_current_resolves_to_local() {
+        assert!(matches!(parse_timezone("current"), ParseTimezone::Local));
+        assert!(matches!(
+            parse_timezone("Asia/Tokyo"),
+            ParseTimezone::Named(_)
+        ));
+    }
+
+    #[test]
+    fn parse_date_parses_http_date_headers() {
+        let date = "Mon, 02 Jun 2025 12:00:00 GMT";
+        let timestamp = call_parse_date(
+            date,
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            Some("en_US_POSIX"),
+            "UTC",
+        );
+        let expected = chrono::DateTime::parse_from_rfc2822(date)
+            .expect("rfc2822 oracle")
+            .timestamp() as f64;
+        assert_eq!(timestamp, expected);
+    }
 }

@@ -1,5 +1,3 @@
-// @libs/fetch -- mirrors the LNReader app's fetch helpers. `fetchApi` adds the
-// default headers (user agent, accept-encoding, ...) exactly like the app does.
 
 import { b64Decode, b64Encode, toBytes } from "./b64";
 import { Blob, FileReader, FormData, Headers, URLSearchParams } from "./webapi";

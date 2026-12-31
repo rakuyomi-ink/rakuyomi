@@ -1,9 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::model::{SourceId, SourceInformation};
 use crate::settings::{SourceList, SourceListType};
-use crate::usecases::fetch_source_list::{expand_keiyoushi_ids, fetch_source_list};
-use crate::usecases::resolve_source_list::{resolve_source_list, source_list_key};
+use crate::usecases::fetch_source_list::{expand_keiyoushi_ids, fetch_source_list_entries};
+use crate::usecases::resolve_source_list::source_list_key;
 use serde_json::Value;
 
 /// Lists the sources published by every configured source list.
@@ -49,26 +49,9 @@ pub async fn list_available_sources(
 
 /// Fetches and normalises the sources published by a single source list.
 async fn fetch_sources_of_list(source_list: &SourceList) -> Result<Vec<SourceInformation>> {
-    let resolved_list = resolve_source_list(source_list).await;
     let key = source_list_key(source_list);
-
-    let client = crate::tls::client_builder()
-        .build()
-        .with_context(|| "failed to create HTTP client".to_string())?;
-    let value = fetch_source_list(&client, &resolved_list).await?;
-
-    // Try both formats
-    let mut sources = if value.is_array() {
-        serde_json::from_value::<Vec<SourceInformation>>(normalize_ids(value))?
-    } else if let Some(arr) = value.get("sources").and_then(|v| v.as_array()) {
-        serde_json::from_value::<Vec<SourceInformation>>(normalize_ids(Value::Array(arr.clone())))?
-    } else {
-        anyhow::bail!(
-            "unexpected JSON format for source list at {}: {}",
-            resolved_list,
-            value
-        );
-    };
+    let entries = fetch_source_list_entries(source_list).await?;
+    let mut sources = serde_json::from_value::<Vec<SourceInformation>>(normalize_ids(entries))?;
 
     for src in &mut sources {
         src.source_of_source = Some(key.clone());

@@ -6,180 +6,28 @@
 //! DOM parsing, HTTP via the bridge client, preference seeding, model
 //! conversion) is verified without touching the network.
 
+mod common;
+
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use common::{
+    get_source, install, lock_manager, manager, mangayomi, temp_sources_dir, FixtureServer,
+};
 use shared::{
     model::SourceId,
     settings::{Settings, SourceSettingValue},
     source::{
-        mangayomi::{runtime::MangayomiRuntime, MangayomiSource},
+        mangayomi::runtime::MangayomiRuntime,
         model::{PublishingStatus, SettingDefinition},
-        Source, SourceBackend,
     },
-    source_collection::SourceCollection,
     source_manager::SourceManager,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-};
 use tokio_util::sync::CancellationToken;
-
-fn mangayomi(source: &Source) -> &MangayomiSource {
-    match &source.backend {
-        SourceBackend::Mangayomi(mangayomi) => mangayomi.as_ref(),
-        _ => panic!("expected a MangaYomi source"),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Minimal fixture HTTP server (same pattern as `lnreader_runner.rs`)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-struct RecordedRequest {
-    method: String,
-    path: String,
-    query: String,
-    body: Vec<u8>,
-}
-
-struct FixtureServer {
-    addr: SocketAddr,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    _handle: std::thread::JoinHandle<()>,
-}
-
-impl FixtureServer {
-    async fn start() -> Self {
-        let (addr_tx, addr_rx) = tokio::sync::oneshot::channel::<SocketAddr>();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let handle = {
-            let requests = requests.clone();
-            std::thread::Builder::new()
-                .name("mangayomi-fixture-server".to_string())
-                .spawn(move || {
-                    let runtime = tokio::runtime::Runtime::new().unwrap();
-                    runtime.block_on(async move {
-                        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                        let addr = listener.local_addr().unwrap();
-                        let base = format!("http://{}", addr);
-                        let _ = addr_tx.send(addr);
-                        loop {
-                            let (stream, _peer) = match listener.accept().await {
-                                Ok(ok) => ok,
-                                Err(_) => break,
-                            };
-                            let requests = requests.clone();
-                            let base = base.clone();
-                            tokio::spawn(async move {
-                                handle_connection(stream, &requests, &base).await;
-                            });
-                        }
-                    });
-                })
-                .unwrap()
-        };
-        let addr = addr_rx.await.unwrap();
-
-        FixtureServer {
-            addr,
-            requests,
-            _handle: handle,
-        }
-    }
-
-    fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-
-    fn requests(&self) -> Vec<RecordedRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-
-    fn query_for(&self, path: &str) -> Option<String> {
-        self.requests()
-            .iter()
-            .rfind(|r| r.path == path)
-            .map(|r| r.query.clone())
-    }
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    requests: &Arc<Mutex<Vec<RecordedRequest>>>,
-    base: &str,
-) {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        let n = match stream.read(&mut tmp).await {
-            Ok(n) if n > 0 => n,
-            _ => break,
-        };
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|p| p + 4)
-        .unwrap_or(buf.len());
-    let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = header_text.lines();
-    let request_line = lines.next().unwrap_or_default().to_string();
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let target = parts.next().unwrap_or_default().to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
-    let content_length: usize = lines
-        .find_map(|l| {
-            let lower = l.to_ascii_lowercase();
-            lower
-                .strip_prefix("content-length:")
-                .and_then(|v| v.trim().parse().ok())
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_length {
-        let mut tmp = [0u8; 4096];
-        let n = match stream.read(&mut tmp).await {
-            Ok(n) if n > 0 => n,
-            _ => break,
-        };
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let body = buf
-        .get(header_end..header_end + content_length)
-        .unwrap_or_default()
-        .to_vec();
-
-    requests.lock().unwrap().push(RecordedRequest {
-        method: method.clone(),
-        path: path.clone(),
-        query,
-        body: body.clone(),
-    });
-
-    let (status, content_type, response) = route(&method, &path, &body, base);
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        response.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&response).await;
-}
 
 fn route(
     method: &str,
@@ -187,16 +35,7 @@ fn route(
     body: &[u8],
     base: &str,
 ) -> (&'static str, &'static str, Vec<u8>) {
-    let html = |content: &str| {
-        (
-            "200 OK",
-            "text/html; charset=utf-8",
-            content
-                .replace("127.0.0.1:PORT", base.trim_start_matches("http://"))
-                .as_bytes()
-                .to_vec(),
-        )
-    };
+    let html = |content: &str| common::html_route(content, base);
     match (method, path) {
         ("POST", "/echo") => ("200 OK", "application/json", body.to_vec()),
         ("GET", "/") => html(
@@ -518,67 +357,12 @@ RoyalRoad main(MSource source) => RoyalRoad(source: source);
 "#;
 
 // ---------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------
-
-fn temp_sources_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rakuyomi-mangayomi-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn manager(dir: &std::path::Path) -> Arc<tokio::sync::Mutex<SourceManager>> {
-    Arc::new(tokio::sync::Mutex::new(
-        SourceManager::from_folder(dir.to_path_buf(), Settings::default()).unwrap(),
-    ))
-}
-
-/// Takes the manager lock from either a `#[tokio::test(flavor =
-/// "multi_thread")]` body (blocking lock via `block_in_place`) or a plain
-/// `#[test]` body.
-fn lock_manager(
-    manager: &Arc<tokio::sync::Mutex<SourceManager>>,
-) -> tokio::sync::MutexGuard<'_, SourceManager> {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        tokio::task::block_in_place(|| manager.blocking_lock())
-    } else {
-        manager.blocking_lock()
-    }
-}
-
-fn get_source(manager: &Arc<tokio::sync::Mutex<SourceManager>>, source_id: &SourceId) -> Source {
-    lock_manager(manager)
-        .get_by_id(source_id)
-        .expect("source installed")
-        .clone()
-}
-
-fn install(
-    manager: &Arc<tokio::sync::Mutex<SourceManager>>,
-    code: &str,
-    metadata: &str,
-) -> SourceId {
-    let source_id = SourceId::new("638504049".to_string());
-    lock_manager(manager)
-        .install_mangayomi_source(&source_id, code, metadata, "MangaYomi".to_string(), manager)
-        .unwrap();
-    source_id
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runner_full_offline() {
-    let server = FixtureServer::start().await;
+    let server = FixtureServer::start("mangayomi-fixture-server", false, route).await;
     let base = server.base_url();
 
     // The fixture HTML embeds absolute URLs for the popular list and the
@@ -591,7 +375,7 @@ async fn runner_full_offline() {
         .unwrap();
     let html = |s: &str| s.replace("127.0.0.1:PORT", &format!("127.0.0.1:{port}"));
 
-    let dir = temp_sources_dir("full");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "full");
     let manager = manager(&dir);
     let source_id = install(
         &manager,
@@ -866,9 +650,89 @@ async fn runner_full_offline() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn runner_mpages_accessors() {
+    const MPAGES_EXTENSION: &str = r#"
+import 'package:mangayomi/bridge_lib.dart';
+
+class MpAccessorFixture extends MProvider {
+  MpAccessorFixture({required this.source});
+  MSource source;
+  final Client client = Client();
+
+  String get baseUrl => source.baseUrl;
+
+  Future<Map<String, dynamic>> probeMpages() async {
+    MManga first = MManga();
+    first.name = "initial";
+    MManga replacement = MManga();
+    replacement.name = "replacement";
+    List<MManga> initialManga = [first];
+    final pages = MPages(initialManga, true);
+    final initialList = pages.list;
+    final initialNext = pages.hasNextPage;
+    List<MManga> replacementManga = [replacement];
+    pages.list = replacementManga;
+    pages.hasNextPage = false;
+    return {
+      "initialListLength": initialList.length,
+      "initialListName": initialList[0].name,
+      "initialNext": initialNext,
+      "listLength": pages.list.length,
+      "listName": pages.list[0].name,
+      "next": pages.hasNextPage,
+    };
+  }
+
+  Future<MPages> mutatedPages() async {
+    MManga replacement = MManga();
+    replacement.name = "replacement";
+    List<MManga> replacementManga = [replacement];
+    final pages = MPages([], true);
+    pages.list = replacementManga;
+    pages.hasNextPage = false;
+    return pages;
+  }
+
+  @override
+  List<dynamic> getSourcePreferences() {
+    return [];
+  }
+}
+
+MpAccessorFixture main(MSource source) => MpAccessorFixture(source: source);
+"#;
+
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "mpages");
+    let manager = manager(&dir);
+    let source_id = install(
+        &manager,
+        MPAGES_EXTENSION,
+        r#"{"id": 638504049, "name": "MPages Fixture", "lang": "en", "baseUrl": "http://meta.example", "version": "1.0.0", "sourceCodeUrl": "https://example.com/mpages.dart"}"#,
+    );
+    let source = get_source(&manager, &source_id);
+    let source = mangayomi(&source);
+
+    let probe = source.invoke("probeMpages", serde_json::json!([])).unwrap();
+    assert_eq!(probe["initialListLength"], serde_json::json!(1));
+    assert_eq!(probe["initialListName"], serde_json::json!("initial"));
+    assert_eq!(probe["initialNext"], serde_json::json!(true));
+    assert_eq!(probe["listLength"], serde_json::json!(1));
+    assert_eq!(probe["listName"], serde_json::json!("replacement"));
+    assert_eq!(probe["next"], serde_json::json!(false));
+
+    let pages = source
+        .invoke("mutatedPages", serde_json::json!([]))
+        .unwrap();
+    assert_eq!(pages["list"][0]["name"], serde_json::json!("replacement"));
+    assert_eq!(pages["hasNextPage"], serde_json::json!(false));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn runner_rejects_invalid_metadata() {
-    let dir = temp_sources_dir("invalid-meta");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "invalid-meta");
     let manager = manager(&dir);
 
     // Metadata without an id must be rejected before any code runs
@@ -934,7 +798,7 @@ class MadaraSearch extends MProvider {
 MadaraSearch main(MSource source) => MadaraSearch(source: source);
 "#;
 
-    let server = FixtureServer::start().await;
+    let server = FixtureServer::start("mangayomi-fixture-server", false, route).await;
     let base = server.base_url();
     let port = base
         .trim_start_matches("http://")
@@ -943,7 +807,7 @@ MadaraSearch main(MSource source) => MadaraSearch(source: source);
         .unwrap();
     let html = |s: &str| s.replace("127.0.0.1:PORT", &format!("127.0.0.1:{port}"));
 
-    let dir = temp_sources_dir("madara-search");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "madara-search");
     let manager = manager(&dir);
     let source_id = install(
         &manager,
@@ -1005,7 +869,7 @@ class FlatPref extends MProvider {
 FlatPref main(MSource source) => FlatPref(source: source);
 "#;
 
-    let dir = temp_sources_dir("flat-pref");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "flat-pref");
     let manager = manager(&dir);
     let source_id = install(
         &manager,
@@ -1071,7 +935,7 @@ fn runner_worker_crashes_on_invalid_code() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runner_light_novel_uses_get_html_content() {
-    let server = FixtureServer::start().await;
+    let server = FixtureServer::start("mangayomi-fixture-server", false, route).await;
     let base = server.base_url();
     let port = base
         .trim_start_matches("http://")
@@ -1080,7 +944,7 @@ async fn runner_light_novel_uses_get_html_content() {
         .unwrap();
     let html = |s: &str| s.replace("127.0.0.1:PORT", &format!("127.0.0.1:{port}"));
 
-    let dir = temp_sources_dir("novel");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "novel");
     let manager = manager(&dir);
     let source_id = install(
         &manager,
@@ -1124,7 +988,7 @@ async fn runner_light_novel_uses_get_html_content() {
 
 #[test]
 fn runner_rejects_anime_extension() {
-    let dir = temp_sources_dir("anime");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "anime");
     let manager = manager(&dir);
 
     // Anime extensions (`itemType: 1`) are not supported: install must fail
@@ -1237,7 +1101,7 @@ XpathMadara main(MSource source) => XpathMadara(source: source);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runner_xpath_extension() {
-    let server = FixtureServer::start().await;
+    let server = FixtureServer::start("mangayomi-fixture-server", false, route).await;
     let base = server.base_url();
 
     let port = base
@@ -1247,7 +1111,7 @@ async fn runner_xpath_extension() {
         .unwrap();
     let html = |s: &str| s.replace("127.0.0.1:PORT", &format!("127.0.0.1:{port}"));
 
-    let dir = temp_sources_dir("xpath");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "xpath");
     let manager = manager(&dir);
     let source_id = install(
         &manager,
@@ -1342,7 +1206,7 @@ async fn runner_lazy_probe_without_cache() {
     // interpreter at load time: the metadata-based manifest is complete, but
     // the probed parts (preference definitions, Dart base URL, latest
     // support) are deferred until the first method call.
-    let server = FixtureServer::start().await;
+    let server = FixtureServer::start("mangayomi-fixture-server", false, route).await;
     let base = server.base_url();
     let port = base
         .trim_start_matches("http://")
@@ -1351,7 +1215,7 @@ async fn runner_lazy_probe_without_cache() {
         .unwrap();
     let html = |s: &str| s.replace("127.0.0.1:PORT", &format!("127.0.0.1:{port}"));
 
-    let dir = temp_sources_dir("lazy");
+    let dir = temp_sources_dir("rakuyomi-mangayomi", "lazy");
     let manager = manager(&dir);
     let source_id = install(
         &manager,

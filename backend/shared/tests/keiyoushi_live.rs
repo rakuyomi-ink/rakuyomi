@@ -24,11 +24,12 @@
 //!   Page fetching is therefore exercised (request + parse run end to end)
 //!   but not asserted.
 
+mod common;
+
 use std::{path::PathBuf, sync::Arc};
 
 use shared::{
     model::SourceId,
-    settings::Settings,
     source::{keiyoushi::KeiyoushiSource, Source, SourceBackend},
     source_manager::SourceManager,
 };
@@ -55,19 +56,6 @@ fn apk_path() -> PathBuf {
         .join("tests/fixtures/tachiyomi-en.mangapill-v1.4.9.apk")
 }
 
-fn temp_sources_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rakuyomi-keiyoushi-live-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// Installs the fixture APK through the real `SourceManager` pipeline and
 /// returns the registered source.
 fn install_mangapill() -> Source {
@@ -76,10 +64,9 @@ fn install_mangapill() -> Source {
         .unwrap_or_else(|e| panic!("failed to read fixture APK {}: {e}", path.display()));
 
     // Leak the manager so the borrowed source stays alive for the whole test.
-    let manager: &'static Arc<tokio::sync::Mutex<SourceManager>> =
-        Box::leak(Box::new(Arc::new(tokio::sync::Mutex::new(
-            SourceManager::from_folder(temp_sources_dir(), Settings::default()).unwrap(),
-        ))));
+    let manager: &'static Arc<tokio::sync::Mutex<SourceManager>> = Box::leak(Box::new(
+        common::manager(&common::temp_sources_dir("rakuyomi-keiyoushi-live", "apk")),
+    ));
     manager
         .blocking_lock()
         .install_keiyoushi_source(

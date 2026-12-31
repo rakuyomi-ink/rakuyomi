@@ -47,9 +47,8 @@ const JS_PROJECTS: &[JsProject] = &[
     },
 ];
 
-// Regenerates the JS bundles from the TypeScript sources when any source or
-// manifest file is newer than the generated output. Requires bun; the
-// committed bundles keep builds working without it.
+// Regenerates the generated JS bundles from the TypeScript sources when any
+// source or manifest file is newer than the output; building requires bun.
 fn build_js_assets(project: &JsProject) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let js_dir = root.join(project.dir);
@@ -106,7 +105,7 @@ fn build_js_assets(project: &JsProject) {
     }
     let status = Command::new("bun")
         .current_dir(&js_dir)
-        .args(["install"])
+        .args(["install", "--frozen-lockfile"])
         .status()
         .expect("failed to run bun install");
     assert!(status.success(), "bun install failed");

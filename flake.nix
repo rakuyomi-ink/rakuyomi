@@ -94,7 +94,6 @@
 
           mkCbzMetadataReaderPackage = buildBackendRustPackage { packageName = "cbz_metadata_reader"; };
           mkServerPackage = buildBackendRustPackage { packageName = "server"; };
-          mkUdsHttpRequestPackage = buildBackendRustPackage { packageName = "uds_http_request"; };
           mkSharedPackage = buildBackendRustPackage { packageName = "shared"; copyTarget = true; };
 
           mkBuildInfoFile = packageName: pkgs.writers.writeJSON "BUILD_INFO.json" {
@@ -120,7 +119,6 @@
             let
               cbzMetadataReader = mkCbzMetadataReaderPackage target;
               server = mkServerPackage target;
-              udsHttpRequest = mkUdsHttpRequestPackage target;
               buildInfoFile = mkBuildInfoFile buildName;
             in
               with pkgs; stdenv.mkDerivation {
@@ -131,7 +129,6 @@
                   cp -r ${pluginFolderWithoutServer}/* $out/
                   cp ${cbzMetadataReader}/bin/cbz_metadata_reader $out/cbz_metadata_reader
                   cp ${server}/bin/server $out/server
-                  cp ${udsHttpRequest}/bin/uds_http_request $out/uds_http_request
                   cp ${buildInfoFile} $out/BUILD_INFO.json
                 '';
               };

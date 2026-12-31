@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use anyhow::anyhow;
 use futures::{lock::Mutex, pin_mut, StreamExt};
 use serde::Serialize;
 use shared::{
@@ -16,7 +15,7 @@ use shared::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{AppError, ErrorResponse};
+use crate::ErrorResponse;
 
 use super::state::{Job, JobState};
 
@@ -34,12 +33,12 @@ pub enum Progress {
     Downloading { downloaded: usize, total: usize },
 }
 
-pub struct DownloadUnreadChaptersJob {
+pub struct DownloadChaptersJob {
     cancellation_token: CancellationToken,
     status: Arc<Mutex<Status>>,
 }
 
-impl DownloadUnreadChaptersJob {
+impl DownloadChaptersJob {
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_new(
         source: Source,
@@ -102,7 +101,7 @@ impl DownloadUnreadChaptersJob {
     }
 }
 
-impl Job for DownloadUnreadChaptersJob {
+impl Job for DownloadChaptersJob {
     type Progress = Progress;
     type Output = ();
     type Error = ErrorResponse;
@@ -126,18 +125,9 @@ impl Job for DownloadUnreadChaptersJob {
                     })
                 }
                 ProgressReport::Finished => JobState::Completed(()),
-                // FIXME this is weird as fuck
-                ProgressReport::Errored(e) => {
-                    // FIXME THIS IS SO WRONG
-                    // We don't properly report download errors from the "fetch_manga_chapters_in_batch"
-                    // function as a NetworkError. This is _some_ kind of reporting, but it's inconsistent
-                    // with how it's done on other parts of the application.
-                    let error = AppError::from(anyhow!(e.to_string()));
-
-                    JobState::Errored(error.into())
-                }
-                // FIXME i mean we should report cancellation decently however as this is requested by the user
-                // i think it's fine for it to be considered as a completion maybe..?
+                ProgressReport::Errored(e) => JobState::Errored(crate::ErrorResponse {
+                    message: e.to_string(),
+                }),
                 ProgressReport::Cancelled => JobState::Completed(()),
             },
         }

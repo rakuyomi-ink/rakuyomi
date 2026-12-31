@@ -23,7 +23,7 @@ use rquickjs::{Ctx, Exception};
 use serde_json::{json, Value};
 
 use crate::settings::SourceSettingValue;
-use crate::source::mangayomi::html::{attr_regex, MangaYomiDom};
+use crate::source::mangayomi::html::{attr_or_regex, MangaYomiDom};
 use crate::source::source_settings::SourceSettings;
 
 use super::crypto;
@@ -258,25 +258,14 @@ fn host_http(message: &str, args: &Value) -> Result<String> {
 
     // Per-domain user-agent / cookie overrides, uniform with the other
     // backends so cookie-synced sessions work.
-    if let Some(host) = request.url().host_str() {
-        let (override_ua, cookie_value) =
-            crate::cookie_store::get_user_agent_and_cookie_header(host);
-        if let Some(ua) = override_ua {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&ua) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::USER_AGENT, header);
-                sent_headers.insert("user-agent".to_string(), ua);
-            }
-        }
-        if let Some(cookies) = cookie_value {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&cookies) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::COOKIE, header);
-                sent_headers.insert("cookie".to_string(), cookies);
-            }
-        }
+    let request_url = request.url().clone();
+    let (applied_ua, applied_cookies) =
+        crate::cookie_store::apply_request_overrides(&request_url, request.headers_mut());
+    if let Some(ua) = applied_ua {
+        sent_headers.insert("user-agent".to_string(), ua);
+    }
+    if let Some(cookies) = applied_cookies {
+        sent_headers.insert("cookie".to_string(), cookies);
     }
 
     let response = client
@@ -353,9 +342,9 @@ mod dom {
     /// Parses `html` into a fresh document and returns its root node id.
     fn parse_root(html: &str) -> (usize, NodeId) {
         let st = state();
-        let doc_id = st.borrow_mut().dom.parse(html);
-        let root = st
-            .borrow()
+        let mut guard = st.borrow_mut();
+        let doc_id = guard.dom.parse(html);
+        let root = guard
             .dom
             .node(doc_id, 0)
             .expect("mangayomi js: missing document root")
@@ -369,11 +358,15 @@ mod dom {
         st.dom.node(doc_id, handle)
     }
 
-    fn element_string(st: &JsBridge, key: u32, kind: &str) -> String {
+    fn node_and_doc(st: &JsBridge, key: u32) -> (Option<NodeRef<'_>>, usize) {
         let Some((doc_id, handle)) = st.elements.get(&key).copied().flatten() else {
-            return String::new();
+            return (None, 0);
         };
-        let Some(node) = st.dom.node(doc_id, handle) else {
+        (st.dom.node(doc_id, handle), doc_id)
+    }
+
+    fn element_string(st: &JsBridge, key: u32, kind: &str) -> String {
+        let Some(node) = node_of(st, key) else {
             return String::new();
         };
         match kind {
@@ -383,26 +376,10 @@ mod dom {
             "className" => node.attr("class").unwrap_or_default().to_string(),
             "localName" => node.node_name().unwrap_or_default().to_string(),
             "namespaceUri" => String::new(),
-            "getSrc" => node
-                .attr("src")
-                .map(|v| v.to_string())
-                .or_else(|| attr_regex(&node.html(), "src"))
-                .unwrap_or_default(),
-            "getImg" => node
-                .attr("img")
-                .map(|v| v.to_string())
-                .or_else(|| attr_regex(&node.html(), "img"))
-                .unwrap_or_default(),
-            "getHref" => node
-                .attr("href")
-                .map(|v| v.to_string())
-                .or_else(|| attr_regex(&node.html(), "href"))
-                .unwrap_or_default(),
-            "getDataSrc" => node
-                .attr("data-src")
-                .map(|v| v.to_string())
-                .or_else(|| attr_regex(&node.html(), "data-src"))
-                .unwrap_or_default(),
+            "getSrc" => attr_or_regex(node, "src").unwrap_or_default(),
+            "getImg" => attr_or_regex(node, "img").unwrap_or_default(),
+            "getHref" => attr_or_regex(node, "href").unwrap_or_default(),
+            "getDataSrc" => attr_or_regex(node, "data-src").unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -470,17 +447,7 @@ mod dom {
         let key = arg_str(args, 1)?.parse::<u32>().unwrap_or(0);
         let st = state();
         let mut b = st.borrow_mut();
-        let node = node_of(&b, key);
-        let doc_id = node
-            .map(|_| {
-                b.elements
-                    .get(&key)
-                    .copied()
-                    .flatten()
-                    .map(|(d, _)| d)
-                    .expect("checked")
-            })
-            .unwrap_or(0);
+        let (node, doc_id) = node_and_doc(&b, key);
         let id = node.and_then(|n| select_first_id(&b, n, &selector));
         Ok(register(&mut b, doc_id, id))
     }
@@ -490,17 +457,7 @@ mod dom {
         let key = arg_str(args, 1)?.parse::<u32>().unwrap_or(0);
         let st = state();
         let mut b = st.borrow_mut();
-        let node = node_of(&b, key);
-        let doc_id = node
-            .map(|_| {
-                b.elements
-                    .get(&key)
-                    .copied()
-                    .flatten()
-                    .map(|(d, _)| d)
-                    .expect("checked")
-            })
-            .unwrap_or(0);
+        let (node, doc_id) = node_and_doc(&b, key);
         let id = node.and_then(|n| {
             match kind.as_str() {
                 "nextElementSibling" => n.next_element_sibling(),
@@ -594,17 +551,7 @@ mod dom {
         let key = arg_str(args, 2)?.parse::<u32>().unwrap_or(0);
         let st = state();
         let mut b = st.borrow_mut();
-        let node = node_of(&b, key);
-        let doc_id = node
-            .map(|_| {
-                b.elements
-                    .get(&key)
-                    .copied()
-                    .flatten()
-                    .map(|(d, _)| d)
-                    .expect("checked")
-            })
-            .unwrap_or(0);
+        let (node, doc_id) = node_and_doc(&b, key);
         let ids = node
             .map(|n| match kind.as_str() {
                 "children" => n.element_children().iter().map(|c| c.id).collect(),
@@ -640,17 +587,7 @@ mod dom {
         let key = arg_str(args, 1)?.parse::<u32>().unwrap_or(0);
         let st = state();
         let mut b = st.borrow_mut();
-        let node = node_of(&b, key);
-        let doc_id = node
-            .map(|_| {
-                b.elements
-                    .get(&key)
-                    .copied()
-                    .flatten()
-                    .map(|(d, _)| d)
-                    .expect("checked")
-            })
-            .unwrap_or(0);
+        let (node, doc_id) = node_and_doc(&b, key);
         let ids = node
             .map(|n| select_ids(&b, n, &selector))
             .unwrap_or_default();
@@ -670,7 +607,7 @@ mod tests {
             client: crate::tls::blocking_client_builder()
                 .build()
                 .expect("blocking client"),
-            dom: MangaYomiDom::new(),
+            dom: MangaYomiDom::default(),
             elements: HashMap::new(),
             next_key: 0,
             prefs: Arc::new(Mutex::new(

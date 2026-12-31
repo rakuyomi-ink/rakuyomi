@@ -1,6 +1,5 @@
 #![allow(unreachable_code)]
 #![allow(unreachable_patterns)]
-#![allow(unreachable_code)]
 
 mod pprof_profiler;
 

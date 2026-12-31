@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            SELECT \n                md.source_id AS \"source_id!\",\n                md.id AS \"id!\", \n                md.title,\n                md.author,\n                md.artist,\n                md.description,\n                md.tags,\n                md.cover_url,\n                md.url,\n                md.status AS \"status!\",\n                md.nsfw AS \"nsfw!\",\n                md.viewer AS \"viewer!\",\n                md.last_updated,\n                md.last_opened,\n                COALESCE(MAX(cs.last_read), 0) AS \"last_read: i64\",\n                md.date_added,\n                COALESCE(AVG(cs.read), 0) AS \"per_read: f64\"\n            FROM manga_details md\n            LEFT JOIN chapter_state cs\n                ON cs.source_id = md.source_id\n                AND cs.manga_id = md.id\n            WHERE md.source_id = ?1 AND md.id = ?2\n            GROUP BY md.source_id, md.id\n            ",
+  "query": "\n            SELECT \n                md.source_id AS \"source_id!\",\n                md.id AS \"id!\", \n                md.title,\n                md.author,\n                md.artist,\n                md.description,\n                md.tags,\n                md.cover_url,\n                md.url,\n                md.status AS \"status!\",\n                md.nsfw AS \"nsfw!\",\n                md.viewer AS \"viewer!\",\n                md.last_updated,\n                md.last_opened,\n                COALESCE(MAX(cs.last_read), 0) AS \"last_read: i64\",\n                md.date_added,\n                COALESCE(AVG(COALESCE(cs.read, 0)), 0) AS \"per_read: f64\"\n            FROM manga_details md\n            LEFT JOIN manga_state ms\n                ON ms.source_id = md.source_id\n                AND ms.manga_id = md.id\n            LEFT JOIN chapter_informations ci\n                ON ci.source_id = md.source_id\n                AND ci.manga_id = md.id\n                AND (ms.preferred_scanlator IS NULL\n                    OR ci.scanlator = ms.preferred_scanlator\n                    OR ci.scanlator IS NULL)\n            LEFT JOIN chapter_state cs\n                ON cs.source_id = ci.source_id\n                AND cs.manga_id = ci.manga_id\n                AND cs.chapter_id = ci.chapter_id\n            WHERE md.source_id = ?1 AND md.id = ?2\n            GROUP BY md.source_id, md.id\n            ",
   "describe": {
     "columns": [
       {
@@ -204,5 +204,5 @@
       false
     ]
   },
-  "hash": "fe25ba34c8109a353e3f1dcfc110c3a4b7111603ff0466ca8c5a3a54e26e3fa6"
+  "hash": "6da94725b9225f9ad601463ee0aec017f2120d77505a76f371f7a0372c7884af"
 }

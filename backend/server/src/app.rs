@@ -7,11 +7,13 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use log::{info, warn, LevelFilter, Log, Metadata, Record};
+use log::{error, info, warn, LevelFilter, Log, Metadata, Record};
+use serde::Serialize;
 use tokio::sync::{Mutex, Semaphore};
 
 #[cfg(feature = "ffi")]
 use axum::extract::Request;
+use axum::extract::State as StateExtractor;
 #[cfg(feature = "ffi")]
 use axum::middleware::{self, Next};
 #[cfg(feature = "ffi")]
@@ -25,7 +27,7 @@ use shared::usecases::install_update::cleanup_update_backup;
 
 use crate::build_info::{get_build_info, DEFAULT_SETTINGS_JSON};
 use crate::listener::{pick_listener, ResolvedListener};
-use crate::state::State;
+use crate::state::{SourcesLoading, SourcesLoadingState, State};
 use crate::{cookie, job, manga, playlists, reading_status, settings, source, system, update};
 
 /// Initialize logging. Safe to call multiple times; only the first invocation
@@ -190,13 +192,25 @@ async fn request_logger(req: Request, next: Next) -> Response {
     response
 }
 
-async fn health_check() -> Json<()> {
-    Json(())
+#[derive(Serialize)]
+struct HealthCheck {
+    sources: SourcesLoadingState,
+}
+
+async fn health_check(
+    StateExtractor(State {
+        sources_loading, ..
+    }): StateExtractor<State>,
+) -> Json<HealthCheck> {
+    Json(HealthCheck {
+        sources: sources_loading.get(),
+    })
 }
 
 /// Construct the [`State`] from a home path. This performs all the
 /// filesystem bootstrapping (creating directories, writing default
-/// settings, opening the database) and source loading.
+/// settings, opening the database) and starts loading the sources in the
+/// background.
 pub async fn build_state(home_path: PathBuf) -> Result<State> {
     fs::create_dir_all(&home_path)
         .context("while trying to ensure rakuyomi's home folder exists")?;
@@ -237,7 +251,7 @@ pub async fn build_state(home_path: PathBuf) -> Result<State> {
         .clone()
         .unwrap_or(default_downloads_folder_path);
 
-    let startup_log = crate::state::StartupLog::new();
+    let startup_log = crate::state::StartupLog::default();
 
     let mut chapter_storage = ChapterStorage::new(
         downloads_folder_path,
@@ -278,16 +292,42 @@ pub async fn build_state(home_path: PathBuf) -> Result<State> {
         cancel_token_store: Arc::new(Mutex::new(HashMap::new())),
         download_semaphore: Arc::new(Semaphore::new(3)),
         startup_log,
+        sources_loading: SourcesLoading::new(),
     };
 
-    {
-        let mut source_manager = state.source_manager.lock().await;
-        source_manager.sources_by_id = source_manager
-            .load_all_sources(&state.source_manager)
-            .context("couldn't load sources")?;
-    }
+    spawn_source_loading(&state).await;
 
     Ok(state)
+}
+
+async fn spawn_source_loading(state: &State) {
+    let mut source_manager = state.source_manager.clone().lock_owned().await;
+    let manager = state.source_manager.clone();
+    let sources_loading = state.sources_loading.clone();
+    let startup_log = state.startup_log.clone();
+
+    tokio::spawn(async move {
+        let loaded = tokio::task::spawn_blocking(move || -> Result<()> {
+            source_manager.sources_by_id = source_manager
+                .load_all_sources(&manager)
+                .context("couldn't load sources")?;
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|error| Err(anyhow::anyhow!("loading the sources stopped: {error}")));
+
+        match loaded {
+            Ok(()) => {
+                info!("all sources loaded");
+                sources_loading.set(SourcesLoadingState::Ready);
+            }
+            Err(error) => {
+                error!("{error:#}");
+                startup_log.push(format!("{error:#}")).await;
+                sources_loading.set(SourcesLoadingState::Failed);
+            }
+        }
+    });
 }
 
 /// Run the server on a transport chosen by [`pick_listener`].
@@ -314,18 +354,19 @@ pub async fn serve(
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()> {
     let app = build_router(state);
-    let shutdown_fut = shutdown.map(|rx| async move {
-        let _ = rx.await;
-    });
-    match (listener, shutdown_fut) {
-        (ResolvedListener::Tcp(l), Some(s)) => {
-            axum::serve(l, app).with_graceful_shutdown(s).await?
+    let shutdown = async move {
+        match shutdown {
+            Some(rx) => {
+                let _ = rx.await;
+            }
+            None => std::future::pending::<()>().await,
         }
-        (ResolvedListener::Tcp(l), None) => axum::serve(l, app).await?,
-        (ResolvedListener::Unix(l, _), Some(s)) => {
-            axum::serve(l, app).with_graceful_shutdown(s).await?
+    };
+    match listener {
+        ResolvedListener::Tcp(l) => axum::serve(l, app).with_graceful_shutdown(shutdown).await?,
+        ResolvedListener::Unix(l, _) => {
+            axum::serve(l, app).with_graceful_shutdown(shutdown).await?
         }
-        (ResolvedListener::Unix(l, _), None) => axum::serve(l, app).await?,
     }
     Ok(())
 }

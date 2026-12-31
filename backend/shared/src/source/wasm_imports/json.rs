@@ -17,7 +17,7 @@ fn parse(mut caller: Caller<'_, WasmStore>, json: Option<String>) -> Result<i32>
     let value: Value = serde_json::from_str(&json).context("failed to parse JSON")?;
     let wasm_store = caller.data_mut();
 
-    Ok(wasm_store.store_std_value(value.into(), None) as i32)
+    Ok(wasm_store.store_std_value(value.into()) as i32)
 }
 
 impl<'de> Deserialize<'de> for Value {
@@ -55,8 +55,10 @@ impl<'de> Deserialize<'de> for Value {
             where
                 E: serde::de::Error,
             {
-                // FIXME no
-                Ok(Value::Int(v.try_into().map_err(|_| todo!())?))
+                Ok(match i64::try_from(v) {
+                    Ok(v) => Value::Int(v),
+                    Err(_) => Value::Float(v as f64),
+                })
             }
 
             fn visit_f64<E>(self, v: f64) -> std::result::Result<Self::Value, E>
@@ -108,5 +110,22 @@ impl<'de> Deserialize<'de> for Value {
         }
 
         deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_unsigned_integer_above_i64_max_as_float() {
+        let value: Value = serde_json::from_str("18446744073709551615").unwrap();
+        assert!(matches!(value, Value::Float(f) if f == u64::MAX as f64));
+    }
+
+    #[test]
+    fn parses_unsigned_integer_within_i64_range_as_int() {
+        let value: Value = serde_json::from_str("42").unwrap();
+        assert!(matches!(value, Value::Int(42)));
     }
 }
