@@ -1020,7 +1020,15 @@ function ChapterListing:downloadChapter(chapter, download_job, callback, retried
         message, runnable, onCancel, onConfirmCancel)
     end
 
-    if cancelled or response == nil then
+    if cancelled then
+      return
+    end
+
+    if response == nil then
+      -- The worker waiting for the job died, so nothing waits for the
+      -- download any more: do not leave it running unseen.
+      download_job:requestCancellation()
+
       return
     end
 
