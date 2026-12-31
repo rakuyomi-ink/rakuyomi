@@ -30,6 +30,27 @@ use super::{
     source_settings::SourceSettings,
 };
 
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeSettings {
+    pub languages: Vec<String>,
+    pub cookie_sync_server_url: Option<String>,
+    pub cookie_sync_device_name: Option<String>,
+    pub cookie_sync_chat_id: Option<i64>,
+    pub cookie_sync_api_token: Option<String>,
+}
+
+impl From<&Settings> for RuntimeSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            languages: settings.languages.clone(),
+            cookie_sync_server_url: settings.cookie_sync_server_url.clone(),
+            cookie_sync_device_name: settings.cookie_sync_device_name.clone(),
+            cookie_sync_chat_id: settings.cookie_sync_chat_id,
+            cookie_sync_api_token: settings.cookie_sync_api_token.clone(),
+        }
+    }
+}
+
 // We use a BTreeMap instead of a HashMap due to lower average memory overhead:
 // https://ntietz.com/blog/rust-hashmap-overhead/
 pub type ValueMap = BTreeMap<String, Value>;
@@ -322,12 +343,9 @@ pub struct WasmStore {
     pub id: String,
     pub context: OperationContext,
     pub source_settings: SourceSettings,
-    // FIXME this probably should be source-specific, and not a copy of all settigns
-    // we do rely on the `languages` global setting right now, so maybe this is really needed? idk
-    pub settings: Settings,
+    pub settings: RuntimeSettings,
     std_descriptor_pointer: usize,
     std_descriptors: HashMap<usize, ValueRef>,
-    std_references: HashMap<usize, Vec<usize>>,
     std_strs_encode: HashSet<usize>,
 
     #[cfg(all(not(feature = "ffi"), feature = "all"))]
@@ -361,24 +379,11 @@ impl std::fmt::Debug for WasmStore {
             .field("settings", &self.settings)
             .field("std_descriptor_pointer", &self.std_descriptor_pointer)
             .field("std_descriptors", &self.std_descriptors)
-            .field("std_references", &self.std_references)
             .field("requests", &self.requests)
-            // ignore non-debug fields
-            // .field("canvass", &self.canvass)
-            // .field("images", &self.images)
-            // .field("fonts", &self.fonts)
             .finish()
     }
 }
 impl WasmStore {
-    #[cfg(all(not(feature = "ffi"), feature = "all"))]
-    fn build_http_client() -> reqwest::Client {
-        crate::tls::client_builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .expect("failed to build HTTP client")
-    }
-
     pub fn default(source_settings: SourceSettings) -> Self {
         Self {
             id: String::new(),
@@ -386,14 +391,14 @@ impl WasmStore {
 
             source_settings,
 
-            settings: Settings::default(),
+            settings: RuntimeSettings::default(),
 
             std_descriptor_pointer: 0,
             std_descriptors: HashMap::new(),
-            std_references: HashMap::new(),
             std_strs_encode: HashSet::new(),
             #[cfg(all(not(feature = "ffi"), feature = "all"))]
-            http_client: Self::build_http_client(),
+            http_client: crate::tls::shared_client(std::time::Duration::from_secs(60), None, None)
+                .expect("failed to build HTTP client"),
             requests: HashMap::new(),
             rate_limit: None,
 
@@ -416,7 +421,7 @@ impl WasmStore {
 }
 
 impl WasmStore {
-    pub fn new(id: String, source_settings: SourceSettings, settings: Settings) -> Self {
+    pub fn new(id: String, source_settings: SourceSettings, settings: RuntimeSettings) -> Self {
         Self {
             id,
             settings,
@@ -429,10 +434,7 @@ impl WasmStore {
     }
 
     pub fn take_std_value(&mut self, descriptor: usize) {
-        // println!("Free memory pointer {descriptor}");
         self.std_strs_encode.remove(&descriptor);
-
-        self.free_std_reference(descriptor);
 
         if let Some(value) = self.std_descriptors.remove(&descriptor) {
             if let Ok(elements) = value.try_unwrap_html_elements_ref() {
@@ -482,7 +484,7 @@ impl WasmStore {
         self.std_descriptors.insert(descriptor, data);
     }
 
-    pub fn store_std_value(&mut self, data: ValueRef, _from: Option<usize>) -> usize {
+    pub fn store_std_value(&mut self, data: ValueRef) -> usize {
         if let Ok(elements) = data.try_unwrap_html_elements_ref() {
             for element in elements {
                 self.link_reference_html(element);
@@ -492,28 +494,11 @@ impl WasmStore {
         let pointer = self.increase_and_get_std_desciptor_pointer();
         self.std_descriptors.insert(pointer, data);
 
-        // if let Some(from) = from {
-        //     self.add_std_reference(from, pointer);
-        // }
-
         pointer
     }
 
     pub fn remove_std_value(&mut self, descriptor: usize) {
         self.take_std_value(descriptor);
-    }
-
-    // pub fn add_std_reference(&mut self, descriptor: usize, reference: usize) {
-    //     let references_to_descriptor = self.std_references.entry(descriptor).or_default();
-
-    //     references_to_descriptor.push(reference);
-    // }
-    fn free_std_reference(&mut self, descriptor: usize) {
-        if let Some(ids) = self.std_references.remove(&descriptor) {
-            for id in ids {
-                self.take_std_value(id);
-            }
-        }
     }
 
     // TODO change this into a request descriptor
@@ -555,6 +540,9 @@ impl WasmStore {
     }
     pub fn rate_limit_acquire(&mut self) {
         if let Some(inner) = &mut self.rate_limit {
+            if inner.permits == 0 {
+                return;
+            }
             loop {
                 // リセット必要チェック
                 let now = Instant::now();
@@ -586,6 +574,16 @@ impl WasmStore {
 
     // canvas.rs
     pub fn create_canvas(&mut self, width: f32, height: f32) -> usize {
+        let width = if width.is_finite() && width > 0.0 {
+            width.min(4096.0)
+        } else {
+            0.0
+        };
+        let height = if height.is_finite() && height > 0.0 {
+            height.min(4096.0)
+        } else {
+            0.0
+        };
         let new_canvas_state = DrawTarget::new(width as i32, height as i32);
         let idx = self.increase_and_get_std_desciptor_pointer();
 
@@ -595,6 +593,18 @@ impl WasmStore {
     }
     pub fn get_mut_canvas(&mut self, descriptor: usize) -> Option<&mut Canvas> {
         self.canvass.get_mut(&descriptor)
+    }
+    /// Returns the canvas and image data for the given descriptors, or `None`
+    /// when either descriptor is missing.
+    pub fn get_mut_canvas_with_image(
+        &mut self,
+        canvas_descriptor: usize,
+        image_descriptor: usize,
+    ) -> Option<(&mut Canvas, &ImageData)> {
+        Some((
+            self.canvass.get_mut(&canvas_descriptor)?,
+            self.images.get(&image_descriptor)?,
+        ))
     }
     pub fn create_image(&mut self, data: &[u8]) -> Option<usize> {
         // `Some(Err(_))` means the fast decoder recognized the format but
@@ -711,9 +721,6 @@ impl WasmStore {
     pub fn get_html(&mut self, idx: usize) -> Option<&Html> {
         self.htmls.get(&idx)
     }
-    // pub fn get_mut_html(&mut self, idx: usize) -> Option<&mut Html> {
-    //     self.htmls.get_mut(&idx)
-    // }
     fn link_reference_html(&mut self, element: &HTMLElement) {
         if self.htmls.contains_key(&element.document) {
             self.html_references
@@ -782,88 +789,62 @@ impl WasmStore {
     }
 }
 
-impl TryFrom<&RequestBuildingState> for BlockingRequest {
-    type Error = anyhow::Error;
+macro_rules! try_from_request_building_state {
+    ($target:ty) => {
+        impl TryFrom<&RequestBuildingState> for $target {
+            type Error = anyhow::Error;
 
-    fn try_from(value: &RequestBuildingState) -> Result<Self, Self::Error> {
-        let mut request = BlockingRequest::new(
-            value
-                .method
-                .clone()
-                .ok_or(anyhow!("expected to have a request method"))?,
-            value
-                .url
-                .clone()
-                .ok_or(anyhow!("expected to have an URL"))?,
-        );
+            fn try_from(value: &RequestBuildingState) -> Result<Self, Self::Error> {
+                let mut request = Self::new(
+                    value
+                        .method
+                        .clone()
+                        .ok_or(anyhow!("expected to have a request method"))?,
+                    value
+                        .url
+                        .clone()
+                        .ok_or(anyhow!("expected to have an URL"))?,
+                );
 
-        for (k, v) in value.headers.iter() {
-            request.headers_mut().append(
-                HeaderName::from_bytes(k.clone().as_bytes())?,
-                HeaderValue::from_str(v.clone().as_str())?,
-            );
+                for (k, v) in value.headers.iter() {
+                    request.headers_mut().append(
+                        HeaderName::from_bytes(k.clone().as_bytes())?,
+                        HeaderValue::from_str(v.as_str())?,
+                    );
+                }
+
+                if let Some(body) = &value.body {
+                    *request.body_mut() = Some(body.clone().into());
+                }
+
+                if let Some(timeout) = &value.timeout {
+                    let secs = timeout.trunc() as u64;
+                    let nanos = ((timeout.fract()) * 1_000_000_000.0).round() as u32;
+                    *request.timeout_mut() = Some(std::time::Duration::new(secs, nanos));
+                }
+
+                Ok(request)
+            }
         }
-
-        if let Some(body) = &value.body {
-            *request.body_mut() = Some(body.clone().into());
-        }
-
-        if let Some(timeout) = &value.timeout {
-            let secs = timeout.trunc() as u64;
-            let nanos = ((timeout.fract()) * 1_000_000_000.0).round() as u32;
-            *request.timeout_mut() = Some(std::time::Duration::new(secs, nanos));
-        }
-
-        Ok(request)
-    }
+    };
 }
+
+try_from_request_building_state!(BlockingRequest);
+
+#[cfg(feature = "all")]
+try_from_request_building_state!(Request);
 
 #[cfg(not(feature = "all"))]
 pub static REQUEST_TRY_FROM: std::sync::OnceLock<
     fn(&RequestBuildingState) -> Result<Request, anyhow::Error>,
 > = std::sync::OnceLock::new();
 
-// Duplicating here sucks, but there's no real way to avoid it (aside from macros)
-// Maybe we should give up on using the blocking reqwest APIs
+#[cfg(not(feature = "all"))]
 impl TryFrom<&RequestBuildingState> for Request {
     type Error = anyhow::Error;
 
     fn try_from(value: &RequestBuildingState) -> Result<Self, Self::Error> {
-        #[cfg(not(feature = "all"))]
-        return (REQUEST_TRY_FROM.get().expect("Please set REQUEST_TRY_FROM"))(value);
-
-        #[cfg(feature = "all")]
-        {
-            let mut request = Request::new(
-                value
-                    .method
-                    .clone()
-                    .ok_or(anyhow!("expected to have a request method"))?,
-                value
-                    .url
-                    .clone()
-                    .ok_or(anyhow!("expected to have an URL"))?,
-            );
-
-            for (k, v) in value.headers.iter() {
-                request.headers_mut().append(
-                    HeaderName::from_bytes(k.clone().as_bytes())?,
-                    HeaderValue::from_str(v.as_str())?,
-                );
-            }
-
-            if let Some(body) = &value.body {
-                *request.body_mut() = Some(body.clone().into());
-            }
-
-            if let Some(timeout) = &value.timeout {
-                let secs = timeout.trunc() as u64;
-                let nanos = ((timeout.fract()) * 1_000_000_000.0).round() as u32;
-                *request.timeout_mut() = Some(std::time::Duration::new(secs, nanos));
-            }
-
-            Ok(request)
-        }
+        (REQUEST_TRY_FROM.get().expect("Please set REQUEST_TRY_FROM"))(value)
     }
 }
 

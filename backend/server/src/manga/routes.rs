@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State as StateExtractor};
@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{listing_response, resolve_manga_covers, Chapter, Manga};
+use crate::settings::save_tracking_snapshot;
 use crate::source_extractor::SourceExtractor;
 use crate::state::State;
 use crate::AppError;
@@ -69,11 +70,9 @@ pub fn routes() -> Router<State> {
             "/mangas/{source_id}/{manga_id}/mark-as-read",
             post(mark_chapters_as_read),
         )
-        // FIXME i dont think the route should be named download because it doesnt
-        // always download the file...
         .route(
-            "/mangas/{source_id}/{manga_id}/chapters/{chapter_id}/download",
-            post(download_manga_chapter),
+            "/mangas/{source_id}/{manga_id}/sync-read-state",
+            post(sync_read_state),
         )
         .route(
             "/mangas/{source_id}/{manga_id}/chapters/{chapter_id}/revoke",
@@ -89,11 +88,7 @@ pub fn routes() -> Router<State> {
         )
         .route(
             "/mangas/{source_id}/{manga_id}/preferred-scanlator",
-            get(get_manga_preferred_scanlator),
-        )
-        .route(
-            "/mangas/{source_id}/{manga_id}/preferred-scanlator",
-            post(set_manga_preferred_scanlator),
+            get(get_manga_preferred_scanlator).post(set_manga_preferred_scanlator),
         )
         .route(
             "/mangas/{source_id}/{manga_id}/tracking",
@@ -142,19 +137,15 @@ async fn get_manga_library(
         ..
     }): StateExtractor<State>,
 ) -> Result<Json<Vec<Manga>>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
-    let settings = settings.lock().await;
-    let source_manager = source_manager.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let settings = settings.lock().await.clone();
+    let source_manager = source_manager.lock().await.clone();
     let library_sorting_mode = &settings.library_sorting_mode;
 
     let mangas =
-        usecases::get_manga_library(&database, &*source_manager, library_sorting_mode).await?;
+        usecases::get_manga_library(&database, &source_manager, library_sorting_mode).await?;
 
-    Ok(listing_response(
-        mangas,
-        settings.library_view_mode,
-        &chapter_storage,
-    ))
+    Ok(listing_response(mangas, settings.library_view_mode, &chapter_storage).await)
 }
 
 async fn get_storage_stats(
@@ -162,7 +153,7 @@ async fn get_storage_stats(
         chapter_storage, ..
     }): StateExtractor<State>,
 ) -> Json<usecases::get_storage_stats::StorageStats> {
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     Json(usecases::get_storage_stats(&chapter_storage))
 }
@@ -175,7 +166,7 @@ async fn find_orphan_or_read_files(
     }): StateExtractor<State>,
     Query(GetCleanerQuery { invalid }): Query<GetCleanerQuery>,
 ) -> Result<Json<FileSummary>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     let paths =
         usecases::find_orphan_or_read_files(&database, &chapter_storage, invalid == "true").await?;
@@ -209,7 +200,7 @@ async fn delete_file(
     }): StateExtractor<State>,
     Json(filename): Json<String>,
 ) -> Result<Json<()>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     match chapter_storage.delete_filename(filename, false).await {
         Ok(()) => Ok(Json(())),
@@ -227,11 +218,11 @@ async fn sync_database(
     let accept_migrate_local = args.first().cloned().unwrap_or(false);
     let accept_replace_remote = args.get(1).cloned().unwrap_or(false);
 
-    let mut settings = settings.lock().await;
+    let settings = settings.lock().await.clone();
 
     let state = usecases::sync_database(
         &database,
-        &mut settings,
+        &settings,
         accept_migrate_local,
         accept_replace_remote,
     )
@@ -254,8 +245,8 @@ async fn check_mangas_update(
     }): StateExtractor<State>,
     Query(GetCheckMangasUpdate { cancel_id }): Query<GetCheckMangasUpdate>,
 ) -> Result<Json<()>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
-    let source_manager = source_manager.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let source_manager = source_manager.lock().await.clone();
     let token = create_token(cancel_token_store, cancel_id).await;
 
     let _ =
@@ -300,9 +291,9 @@ async fn get_mangas(
         page,
     }): Query<GetMangasQuery>,
 ) -> Result<Json<(Vec<Manga>, Vec<usecases::search_mangas::SearchError>, bool)>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
-    let settings = settings.lock().await;
-    let source_manager = source_manager.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let settings = settings.lock().await.clone();
+    let source_manager = source_manager.lock().await.clone();
     let token = create_token(cancel_token_store, cancel_id).await;
 
     let exclude = exclude.map(|v| {
@@ -316,7 +307,7 @@ async fn get_mangas(
     let (mut mangas, errors, has_next_page) =
         cancel_after(&token.0, Duration::from_secs(59), |token| {
             usecases::search_mangas(
-                &*source_manager,
+                &source_manager,
                 &database,
                 &chapter_storage,
                 &settings,
@@ -331,7 +322,7 @@ async fn get_mangas(
         .map_err(AppError::from_search_mangas_error)?;
 
     if settings.search_view_mode != shared::settings::SearchViewMode::Base {
-        resolve_manga_covers(&mut mangas, &chapter_storage);
+        resolve_manga_covers(&mut mangas, &chapter_storage).await;
     }
 
     let results = mangas.into_iter().map(Manga::from).collect();
@@ -390,16 +381,18 @@ async fn add_manga_to_library(
 ) -> Result<Json<()>, AppError> {
     let manga_id = MangaId::from(params);
 
-    // A copy: the settings lock is not held while the database works or
-    // while the storage and source locks are taken below.
-    let settings = settings.lock().await.clone();
+    // Snapshot the flag instead of holding the guard: this handler needs
+    // chapter_storage below, and holding settings while taking storage is the
+    // half of the cycle the other handlers avoid.
+    let cron_check_enabled = settings.lock().await.enabled_cron_check_mangas_update;
 
     usecases::add_manga_to_library(&database, manga_id).await?;
 
-    if settings.enabled_cron_check_mangas_update {
+    if cron_check_enabled {
         let db = database.clone();
         let cs = chapter_storage.lock().await.clone();
         let sm = source_manager.lock().await.clone();
+        let settings = settings.lock().await.clone();
 
         tokio::spawn(async move {
             shared::usecases::run_manga_cron(&db, &cs, &sm, &settings).await;
@@ -424,7 +417,7 @@ async fn get_notifications(
         ..
     }): StateExtractor<State>,
 ) -> Result<Json<Vec<NotificationInformation>>, AppError> {
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     let rows = usecases::get_notifications(&database, &chapter_storage).await?;
 
@@ -483,7 +476,7 @@ async fn remove_manga_from_library(
     // Copy the flag and release the settings lock before the long-running
     // removal work, so concurrent settings access isn't blocked.
     let delete_downloaded_on_remove = settings.lock().await.delete_downloaded_on_remove;
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     usecases::remove_manga_from_library(
         &database,
@@ -507,12 +500,13 @@ async fn get_cached_manga_chapters(
 ) -> Result<Json<Vec<Chapter>>, AppError> {
     let manga_id = MangaId::from(params);
 
-    let chapter_storage = &*chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let ram_storage_enabled = settings.lock().await.ram_storage_enabled;
     let chapters = usecases::get_cached_manga_chapters(
         &database,
-        chapter_storage,
+        &chapter_storage,
         &manga_id,
-        settings.lock().await.ram_storage_enabled,
+        ram_storage_enabled,
     )
     .await?;
 
@@ -553,13 +547,18 @@ async fn get_cached_manga_details(
 ) -> Result<Json<(shared::source::model::Manga, f64)>, AppError> {
     let manga_id = MangaId::from(params);
 
-    let chapter_storage = &*chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     let token = create_token(cancel_token_store, cancel_id).await;
 
-    let manga =
-        usecases::get_cached_manga_details(&token.0, &database, chapter_storage, &source, manga_id)
-            .await?;
+    let manga = usecases::get_cached_manga_details(
+        &token.0,
+        &database,
+        &chapter_storage,
+        &source,
+        manga_id,
+    )
+    .await?;
 
     if let Some(manga) = manga {
         Ok(Json(manga))
@@ -581,13 +580,31 @@ async fn refresh_manga_details(
 ) -> Result<Json<()>, AppError> {
     let manga_id = MangaId::from(params);
 
-    let chapter_storage = &*chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
     let token = create_token(cancel_token_store, cancel_id).await;
 
-    usecases::refresh_manga_details(&token.0, &database, chapter_storage, &source, &manga_id, 60)
-        .await?;
+    usecases::refresh_manga_details(
+        &token.0,
+        &database,
+        &chapter_storage,
+        &source,
+        &manga_id,
+        60,
+    )
+    .await?;
 
     Ok(Json(()))
+}
+
+async fn sync_read_state(
+    StateExtractor(State { database, .. }): StateExtractor<State>,
+    Path(params): Path<MangaChaptersPathParams>,
+) -> Result<Json<u64>, AppError> {
+    let manga_id = MangaId::from(params);
+
+    let marked = usecases::sync_read_state_with_same_title(&database, &manga_id).await?;
+
+    Ok(Json(marked))
 }
 
 async fn mark_chapters_as_read(
@@ -610,11 +627,11 @@ async fn mark_chapters_as_read(
             settings.tracking_auto_sync,
         )
     };
-    let chapter_storage = &*chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     let count = usecases::mark_chapters_as_read(
         &database,
-        chapter_storage,
+        &chapter_storage,
         delete_downloaded_after_read,
         &manga_id,
         &range,
@@ -641,60 +658,6 @@ impl From<DownloadMangaChapterParams> for ChapterId {
     }
 }
 
-#[derive(Deserialize, Default)]
-struct DownloadQuery {
-    offline: Option<bool>,
-}
-
-async fn download_manga_chapter(
-    StateExtractor(State {
-        database,
-        chapter_storage,
-        settings,
-        cancel_token_store,
-        ..
-    }): StateExtractor<State>,
-    SourceExtractor(source): SourceExtractor,
-    Path(params): Path<DownloadMangaChapterParams>,
-    Query(query): Query<DownloadQuery>,
-    Json(cancel_id): Json<Option<usize>>,
-) -> Result<Json<(String, Vec<shared::chapter_downloader::DownloadError>)>, AppError> {
-    let token = create_token(cancel_token_store, cancel_id).await;
-    let (db, cs, use_ram, concurrent_requests_pages, optimize_image, chapter_title_format) = {
-        let cs = chapter_storage.lock().await;
-        let settings = settings.lock().await;
-        (
-            database.clone(),
-            cs.clone(),
-            !query.offline.unwrap_or_default() && settings.ram_storage_enabled,
-            settings.concurrent_requests_pages.unwrap_or(4),
-            settings.optimize_image,
-            settings.chapter_title_format,
-        )
-    };
-
-    let chapter_id = ChapterId::from(params);
-    let output_path = usecases::fetch_manga_chapter(
-        &token.0,
-        &db,
-        &source,
-        &cs,
-        &chapter_id,
-        concurrent_requests_pages,
-        optimize_image,
-        None,
-        use_ram,
-        chapter_title_format,
-    )
-    .await
-    .map_err(AppError::from_fetch_manga_chapters_error)?;
-
-    Ok(Json((
-        output_path.0.to_string_lossy().into(),
-        output_path.1,
-    )))
-}
-
 #[derive(Deserialize)]
 struct RevokeMangaChapterQuery {
     use_ram: Option<bool>,
@@ -707,10 +670,10 @@ async fn revoke_manga_chapter(
     Query(query): Query<RevokeMangaChapterQuery>,
 ) -> Result<Json<bool>, AppError> {
     let chapter_id = ChapterId::from(params);
-    let chapter_storage = &*chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     let result = usecases::revoke_manga_chapter(
-        chapter_storage,
+        &chapter_storage,
         &chapter_id,
         query.use_ram.unwrap_or(false),
     )
@@ -746,8 +709,7 @@ async fn get_chapter_metadata(
     };
 
     let metadata = tokio::task::spawn_blocking(move || extract_metadata(&path))
-        .await
-        .map_err(AppError::from)?
+        .await?
         .map_err(|err| match err {
             MetadataError::MissingComicInfo => AppError::NotFound,
             MetadataError::Other(inner) => AppError::from(inner),
@@ -780,7 +742,7 @@ async fn mark_chapter_as_read(
             settings.tracking_auto_sync,
         )
     };
-    let chapter_storage = chapter_storage.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
 
     usecases::mark_chapter_as_read(
         &database,
@@ -886,11 +848,11 @@ async fn search_tracking_candidates(
     }): StateExtractor<State>,
     Json(body): Json<SearchTrackingCandidatesBody>,
 ) -> Result<Json<Vec<TrackingCandidate>>, AppError> {
-    let mut settings = settings.lock().await;
+    let mut snapshot = settings.lock().await.clone();
     let results =
-        usecases::search_tracking_candidates(&mut settings, body.service, &body.query).await?;
+        usecases::search_tracking_candidates(&mut snapshot, body.service, &body.query).await?;
 
-    settings.save_to_file(&settings_path)?;
+    save_tracking_snapshot(&settings, &settings_path, &snapshot).await?;
 
     Ok(Json(results))
 }
@@ -910,23 +872,16 @@ async fn link_tracking_binding(
 
     usecases::link_tracking_binding(&database, &manga_id, &candidate).await?;
 
-    // Reconcile with the newly linked service: pull its progress, then push
-    // local progress if the local reading history is ahead of it.
-    // The chapter storage lock is only needed for this read: the tracker
-    // requests that follow are network calls, and holding it across them
-    // blocks every other chapter request.
-    let chapters = {
-        let chapter_storage = chapter_storage.lock().await;
-        database
-            .find_cached_chapters(&manga_id, &chapter_storage, true)
-            .await?
-    };
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let chapters = database
+        .find_cached_chapters(&manga_id, &chapter_storage, true)
+        .await?;
 
-    let mut settings = settings.lock().await;
+    let mut snapshot = settings.lock().await.clone();
     if let Err(error) = usecases::sync_manga_tracking_after_link(
         &database,
         chapters,
-        &mut settings,
+        &mut snapshot,
         &manga_id,
         candidate.service,
     )
@@ -938,7 +893,7 @@ async fn link_tracking_binding(
             candidate.service.display_name()
         );
     }
-    let _ = settings.save_to_file(&settings_path);
+    let _ = save_tracking_snapshot(&settings, &settings_path, &snapshot).await;
 
     Ok(Json(()))
 }
@@ -988,21 +943,20 @@ async fn sync_tracking_bindings(
     Json(body): Json<SyncTrackingBindingsBody>,
 ) -> Result<Json<Vec<TrackingSyncResult>>, AppError> {
     let manga_id = MangaId::from(params);
-    // Chapter storage before settings, the order every route locks them in.
-    let chapter_storage = chapter_storage.lock().await;
-    let mut settings = settings.lock().await;
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let mut snapshot = settings.lock().await.clone();
 
     let results = usecases::sync_manga_tracking(
         &database,
         &chapter_storage,
-        &mut settings,
+        &mut snapshot,
         &manga_id,
         body.service,
         body.direction,
     )
     .await?;
 
-    settings.save_to_file(&settings_path)?;
+    save_tracking_snapshot(&settings, &settings_path, &snapshot).await?;
 
     Ok(Json(results))
 }
@@ -1018,7 +972,7 @@ async fn unlink_tracking_binding(
     StateExtractor(State { database, .. }): StateExtractor<State>,
     Path(params): Path<TrackingBindingPathParams>,
 ) -> Result<Json<()>, AppError> {
-    let service = TrackingService::try_from(params.service.as_str())?;
+    let service: TrackingService = params.service.parse()?;
     let manga_id = MangaId::from_strings(params.source_id, params.manga_id);
 
     usecases::unlink_tracking_binding(&database, &manga_id, service).await?;
@@ -1037,7 +991,7 @@ async fn set_tracking_dates(
     Path(params): Path<TrackingBindingPathParams>,
     Json(body): Json<SetTrackingDatesBody>,
 ) -> Result<Json<()>, AppError> {
-    let service = TrackingService::try_from(params.service.as_str())?;
+    let service: TrackingService = params.service.parse()?;
     let manga_id = MangaId::from_strings(params.source_id, params.manga_id);
 
     database
@@ -1047,8 +1001,14 @@ async fn set_tracking_dates(
     Ok(Json(()))
 }
 
-static TRACKING_SYNC_TOKENS: LazyLock<Arc<Mutex<HashMap<String, CancellationToken>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
+static TRACKING_SYNC_STATE: LazyLock<StdMutex<HashMap<String, bool>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn lock_sync_state() -> std::sync::MutexGuard<'static, HashMap<String, bool>> {
+    TRACKING_SYNC_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn spawn_tracking_sync_after_local_update(
     database: Arc<shared::database::Database>,
@@ -1056,46 +1016,70 @@ fn spawn_tracking_sync_after_local_update(
     settings_path: std::path::PathBuf,
     manga_id: MangaId,
 ) {
-    let manga_key = format!("{}:{}", manga_id.source_id().value(), manga_id.value());
-
-    tokio::spawn(async move {
-        // Cancel any previous pending sync for this manga
-        let tokens = TRACKING_SYNC_TOKENS.clone();
-        let mut map = tokens.lock().await;
-        if let Some(old_token) = map.get(&manga_key) {
-            old_token.cancel();
+    let source_id = manga_id.source_id().value();
+    let key = format!("{}:{source_id}:{}", source_id.len(), manga_id.value());
+    spawn_coalesced(key, Duration::from_millis(500), move || {
+        let database = database.clone();
+        let settings = settings.clone();
+        let settings_path = settings_path.clone();
+        let manga_id = manga_id.clone();
+        async move {
+            let manga_id = manga_id.clone();
+            let mut snapshot = settings.lock().await.clone();
+            if !snapshot.tracking_auto_sync {
+                return;
+            }
+            if let Err(err) =
+                usecases::sync_manga_tracking_push(&database, &mut snapshot, &manga_id).await
+            {
+                let id = manga_id.value();
+                warn!("tracking auto-sync failed for {:?}: {err:#}", id);
+            } else {
+                let _ = save_tracking_snapshot(&settings, &settings_path, &snapshot).await;
+            }
         }
-        let token = CancellationToken::new();
-        map.insert(manga_key.clone(), token.clone());
-        drop(map);
-
-        // Small delay to debounce rapid successive calls
-        tokio::select! {
-            _ = token.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {},
-        }
-
-        let mut settings = settings.lock().await;
-        if !settings.tracking_auto_sync {
-            let mut map = tokens.lock().await;
-            map.remove(&manga_key);
-            return;
-        }
-
-        if let Err(err) =
-            usecases::sync_manga_tracking_push(&database, &mut settings, &manga_id).await
-        {
-            warn!(
-                "tracking auto-sync failed for {:?}: {err:#}",
-                manga_id.value()
-            );
-        } else {
-            let _ = settings.save_to_file(&settings_path);
-        }
-
-        let mut map = tokens.lock().await;
-        map.remove(&manga_key);
     });
+}
+
+fn spawn_coalesced<F, Fut>(key: String, debounce: Duration, mut run: F)
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let mut map = lock_sync_state();
+    if map.insert(key.clone(), true).is_some() {
+        return;
+    }
+    map.insert(key.clone(), false);
+    drop(map);
+    let cleanup = Cleanup { key, armed: true };
+    tokio::spawn(async move {
+        let mut cleanup = cleanup;
+        loop {
+            tokio::time::sleep(debounce).await;
+            lock_sync_state().insert(cleanup.key.clone(), false);
+            run().await;
+            let mut map = lock_sync_state();
+            if !map.remove(&cleanup.key).unwrap_or(false) {
+                cleanup.armed = false;
+                return;
+            }
+            map.insert(cleanup.key.clone(), false);
+        }
+    });
+}
+
+struct Cleanup {
+    key: String,
+    armed: bool,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            lock_sync_state().remove(&self.key);
+        }
+    }
 }
 
 type CancelTokenStore =
@@ -1154,4 +1138,36 @@ where
     request_cancellation_handle.abort();
 
     result
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tracking_sync_worker_coalesces_and_reruns_sequentially() {
+    use tokio::sync::mpsc;
+
+    let key = "test:coalesce".to_string();
+    lock_sync_state().remove(&key);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut runs = 0;
+    let run = move || {
+        runs += 1;
+        let (n, tx) = (runs, tx.clone());
+        async move {
+            tx.send(n).unwrap();
+            if n == 1 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    spawn_coalesced(key.clone(), Duration::from_millis(10), run);
+    spawn_coalesced(key.clone(), Duration::ZERO, || async {});
+    spawn_coalesced(key.clone(), Duration::ZERO, || async {});
+    assert_eq!(rx.recv().await, Some(1));
+    spawn_coalesced(key.clone(), Duration::ZERO, || async {});
+    spawn_coalesced(key.clone(), Duration::ZERO, || async {});
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(rx.recv().await, Some(2));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(lock_sync_state().is_empty() && rx.try_recv().is_err());
 }

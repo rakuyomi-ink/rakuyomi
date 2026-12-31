@@ -17,8 +17,6 @@ pub fn set_source_stored_settings(
     source_id: &SourceId,
     stored_settings: HashMap<String, SourceSettingValue>,
 ) -> Result<()> {
-    // Clone the settings and save the cloned one first, so that we only change the application settings
-    // iff everything goes well
     let mut updated_settings = settings.clone();
     updated_settings
         .source_settings

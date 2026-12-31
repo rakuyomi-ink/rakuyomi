@@ -115,7 +115,9 @@ async fn apply_chapter_filter(
         _ => None,
     };
 
-    let use_lang_filter = !langs.is_empty();
+    let lang_matches = |chapter: &ChapterInformation| {
+        langs.is_empty() || langs.contains(&chapter.lang.as_deref().unwrap_or("unknown"))
+    };
 
     // Batch-fetch all chapter states for this manga in a single query.
     let manga_id = all_chapters.first().map(|c| c.id.manga_id().clone());
@@ -130,11 +132,8 @@ async fn apply_chapter_filter(
     // read boundary — everything at or before it is skipped.
     let mut last_read_boundary: Option<usize> = None;
     for (rev_idx, chapter) in all_chapters.iter().enumerate().rev() {
-        if use_lang_filter {
-            let ch_lang = chapter.lang.as_deref().unwrap_or("unknown");
-            if !langs.contains(&ch_lang) {
-                continue;
-            }
+        if !lang_matches(chapter) {
+            continue;
         }
         if let Some(ref target_scanlator) = target_scanlator {
             let chapter_scanlator = chapter.scanlator.as_deref().unwrap_or("Unknown");
@@ -158,15 +157,7 @@ async fn apply_chapter_filter(
         .iter()
         .cloned()
         .enumerate()
-        .filter(|(_, chapter)| {
-            if use_lang_filter {
-                let ch_lang = chapter.lang.as_deref().unwrap_or("unknown");
-                if !langs.contains(&ch_lang) {
-                    return false;
-                }
-            }
-            true
-        })
+        .filter(|(_, chapter)| lang_matches(chapter))
         .skip_while(move |(index, _)| last_read_boundary.is_some_and(|boundary| *index <= boundary))
         .collect();
 
@@ -209,11 +200,8 @@ async fn apply_chapter_filter(
             all_chapters
                 .into_iter()
                 .filter(|chapter| {
-                    if use_lang_filter {
-                        let ch_lang = chapter.lang.as_deref().unwrap_or("unknown");
-                        if !langs.contains(&ch_lang) {
-                            return false;
-                        }
+                    if !lang_matches(chapter) {
+                        return false;
                     }
 
                     chapter

@@ -12,6 +12,23 @@ pub fn get_memory<T>(caller: &mut Caller<'_, T>) -> Option<Memory> {
     }
 }
 
+fn wasm_range<T>(caller: &mut Caller<'_, T>, values: &[Val]) -> Result<(Memory, usize, usize)> {
+    let offset: usize = values[0]
+        .i32()
+        .ok_or_else(|| anyhow!("expected to receive a i32 as the offset argument"))?
+        .try_into()?;
+    let length: usize = values[1]
+        .i32()
+        .ok_or_else(|| anyhow!("expected to receive a i32 as the length argument"))?
+        .try_into()
+        .ok()
+        .filter(|&length: &usize| length > 0)
+        .ok_or_else(|| anyhow!("expected the length argument to be strictly positive"))?;
+
+    let memory = get_memory(caller).ok_or_else(|| anyhow!("could not get WASM memory"))?;
+    Ok((memory, offset, length))
+}
+
 pub trait FromWasmValues<T> {
     const WASM_VALUE_COUNT: usize;
 
@@ -37,19 +54,7 @@ impl<T> TryFromWasmValues<T> for String {
     }
 
     fn try_from_wasm_values(caller: &mut Caller<'_, T>, values: &[Val]) -> Result<Self> {
-        let offset: usize = values[0]
-            .i32()
-            .ok_or_else(|| anyhow!("expected to receive a i32 as the offset argument"))?
-            .try_into()?;
-        let length: usize = values[1]
-            .i32()
-            .ok_or_else(|| anyhow!("expected to receive a i32 as the length argument"))?
-            .try_into()
-            .ok()
-            .filter(|&length: &usize| length > 0)
-            .ok_or_else(|| anyhow!("expected the length argument to be strictly positive"))?;
-
-        let memory = get_memory(caller).ok_or_else(|| anyhow!("could not get WASM memory"))?;
+        let (memory, offset, length) = wasm_range(caller, values)?;
         read_string(&memory, caller, offset, length)
             .ok_or_else(|| anyhow!("could not read string from WASM memory"))
     }
@@ -89,19 +94,7 @@ impl<T> TryFromWasmValues<T> for Vec<u8> {
     }
 
     fn try_from_wasm_values(caller: &mut Caller<'_, T>, values: &[Val]) -> Result<Self> {
-        let offset: usize = values[0]
-            .i32()
-            .ok_or_else(|| anyhow!("expected to receive a i32 as the offset argument"))?
-            .try_into()?;
-        let length: usize = values[1]
-            .i32()
-            .ok_or_else(|| anyhow!("expected to receive a i32 as the length argument"))?
-            .try_into()
-            .ok()
-            .filter(|&length: &usize| length > 0)
-            .ok_or_else(|| anyhow!("expected the length argument to be strictly positive"))?;
-
-        let memory = get_memory(caller).ok_or_else(|| anyhow!("could not get WASM memory"))?;
+        let (memory, offset, length) = wasm_range(caller, values)?;
         read_bytes(&memory, caller, offset, length)
             .ok_or_else(|| anyhow!("could not read bytes from WASM memory"))
     }
@@ -122,66 +115,28 @@ where
     }
 }
 
-// Some native WASM types implementations
-impl<T> FromWasmValues<T> for i32 {
-    const WASM_VALUE_COUNT: usize = 1;
+macro_rules! impl_from_wasm_values {
+    ($ty:ty, $val_type:ident, |$val:ident| $value:expr) => {
+        impl<T> FromWasmValues<T> for $ty {
+            const WASM_VALUE_COUNT: usize = 1;
 
-    fn get_wasm_value_types() -> &'static [ValType] {
-        &[ValType::I32]
-    }
+            fn get_wasm_value_types() -> &'static [ValType] {
+                &[ValType::$val_type]
+            }
 
-    fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
-        values[0].i32().unwrap()
-    }
+            fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
+                let $val = &values[0];
+                $value
+            }
+        }
+    };
 }
 
-impl<T> FromWasmValues<T> for i64 {
-    const WASM_VALUE_COUNT: usize = 1;
-
-    fn get_wasm_value_types() -> &'static [ValType] {
-        &[ValType::I64]
-    }
-
-    fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
-        values[0].i64().unwrap()
-    }
-}
-
-impl<T> FromWasmValues<T> for f32 {
-    const WASM_VALUE_COUNT: usize = 1;
-
-    fn get_wasm_value_types() -> &'static [ValType] {
-        &[ValType::F32]
-    }
-
-    fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
-        values[0].f32().unwrap().to_float()
-    }
-}
-
-impl<T> FromWasmValues<T> for f64 {
-    const WASM_VALUE_COUNT: usize = 1;
-
-    fn get_wasm_value_types() -> &'static [ValType] {
-        &[ValType::F64]
-    }
-
-    fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
-        values[0].f64().unwrap().to_float()
-    }
-}
-
-impl<T> FromWasmValues<T> for F64 {
-    const WASM_VALUE_COUNT: usize = 1;
-
-    fn get_wasm_value_types() -> &'static [ValType] {
-        &[ValType::F64]
-    }
-
-    fn from_wasm_values(_caller: &mut Caller<'_, T>, values: &[Val]) -> Self {
-        values[0].f64().unwrap()
-    }
-}
+impl_from_wasm_values!(i32, I32, |val| val.i32().unwrap());
+impl_from_wasm_values!(i64, I64, |val| val.i64().unwrap());
+impl_from_wasm_values!(f32, F32, |val| val.f32().unwrap().to_float());
+impl_from_wasm_values!(f64, F64, |val| val.f64().unwrap().to_float());
+impl_from_wasm_values!(F64, F64, |val| val.f64().unwrap());
 
 pub trait ToWasmValue {
     const WASM_VALUE_TYPE: ValType;
@@ -189,37 +144,23 @@ pub trait ToWasmValue {
     fn to_wasm_value(&self) -> Val;
 }
 
-impl ToWasmValue for i32 {
-    const WASM_VALUE_TYPE: ValType = ValType::I32;
+macro_rules! impl_to_wasm_value {
+    ($ty:ty, $val_type:ident, |$val:ident| $value:expr) => {
+        impl ToWasmValue for $ty {
+            const WASM_VALUE_TYPE: ValType = ValType::$val_type;
 
-    fn to_wasm_value(&self) -> Val {
-        Val::I32(*self)
-    }
+            fn to_wasm_value(&self) -> Val {
+                let $val = self;
+                $value
+            }
+        }
+    };
 }
 
-impl ToWasmValue for i64 {
-    const WASM_VALUE_TYPE: ValType = ValType::I64;
-
-    fn to_wasm_value(&self) -> Val {
-        Val::I64(*self)
-    }
-}
-
-impl ToWasmValue for F64 {
-    const WASM_VALUE_TYPE: ValType = ValType::F64;
-
-    fn to_wasm_value(&self) -> Val {
-        Val::F64(*self)
-    }
-}
-
-impl ToWasmValue for f32 {
-    const WASM_VALUE_TYPE: ValType = ValType::F32;
-
-    fn to_wasm_value(&self) -> Val {
-        Val::F32((*self).into())
-    }
-}
+impl_to_wasm_value!(i32, I32, |v| Val::I32(*v));
+impl_to_wasm_value!(i64, I64, |v| Val::I64(*v));
+impl_to_wasm_value!(F64, F64, |v| Val::F64(*v));
+impl_to_wasm_value!(f32, F32, |v| Val::F32((*v).into()));
 
 pub trait WasmFunctionReturnType {
     const WASM_TYPES: &'static [ValType];
@@ -241,82 +182,49 @@ where
 impl WasmFunctionReturnType for () {
     const WASM_TYPES: &'static [ValType] = &[];
 
-    fn write_return_values(self, _function_name: &str, _results: &mut [wasmi::Val]) {
-        // No return values to write
-    }
+    fn write_return_values(self, _function_name: &str, _results: &mut [wasmi::Val]) {}
 }
 
-impl WasmFunctionReturnType for Result<i32> {
-    const WASM_TYPES: &'static [ValType] = &[<i32 as ToWasmValue>::WASM_VALUE_TYPE];
+macro_rules! impl_result_return_type {
+    ($ty:ty, $wasm_types:expr, $err:expr, |$val:ident| $ok:expr) => {
+        impl WasmFunctionReturnType for Result<$ty> {
+            const WASM_TYPES: &'static [ValType] = $wasm_types;
 
-    fn write_return_values(self, function_name: &str, results: &mut [wasmi::Val]) {
-        use std::result::Result::Ok;
+            fn write_return_values(self, function_name: &str, results: &mut [wasmi::Val]) {
+                use std::result::Result::Ok;
 
-        match self {
-            Ok(value) => {
-                results[0] = Val::I32(value);
-            }
-            Err(err) => {
-                log::warn!("error while calling {}: {}", function_name, err);
-                results[0] = Val::I32(-1); // Indicate error with -1
+                match self {
+                    Ok($val) => {
+                        results[0] = $ok;
+                    }
+                    Err(err) => {
+                        log::warn!("error while calling {}: {}", function_name, err);
+                        results[0] = $err;
+                    }
+                }
             }
         }
-    }
+    };
 }
 
-impl WasmFunctionReturnType for Result<i64> {
-    const WASM_TYPES: &'static [ValType] = &[<i64 as ToWasmValue>::WASM_VALUE_TYPE];
-
-    fn write_return_values(self, function_name: &str, results: &mut [wasmi::Val]) {
-        use std::result::Result::Ok;
-
-        match self {
-            Ok(value) => {
-                results[0] = Val::I64(value);
-            }
-            Err(err) => {
-                log::warn!("error while calling {}: {}", function_name, err);
-                results[0] = Val::I64(-1); // Indicate error with -1
-            }
-        }
-    }
-}
-
-impl WasmFunctionReturnType for Result<f32> {
-    const WASM_TYPES: &'static [ValType] = &[ValType::F32];
-
-    fn write_return_values(self, function_name: &str, results: &mut [wasmi::Val]) {
-        use std::result::Result::Ok;
-
-        match self {
-            Ok(value) => {
-                results[0] = Val::F32(value.into());
-            }
-            Err(err) => {
-                log::warn!("error while calling {}: {}", function_name, err);
-                results[0] = Val::F32((-1.0).into()); // Indicate error with -1.0
-            }
-        }
-    }
-}
-
-impl WasmFunctionReturnType for Result<F64> {
-    const WASM_TYPES: &'static [ValType] = &[ValType::F64];
-
-    fn write_return_values(self, function_name: &str, results: &mut [wasmi::Val]) {
-        use std::result::Result::Ok;
-
-        match self {
-            Ok(value) => {
-                results[0] = Val::F64(value);
-            }
-            Err(err) => {
-                log::warn!("error while calling {}: {}", function_name, err);
-                results[0] = Val::F64(F64::from(-1.0)); // Indicate error with -1.0
-            }
-        }
-    }
-}
+impl_result_return_type!(
+    i32,
+    &[<i32 as ToWasmValue>::WASM_VALUE_TYPE],
+    Val::I32(-1),
+    |val| Val::I32(val)
+);
+impl_result_return_type!(
+    i64,
+    &[<i64 as ToWasmValue>::WASM_VALUE_TYPE],
+    Val::I64(-1),
+    |val| Val::I64(val)
+);
+impl_result_return_type!(f32, &[ValType::F32], Val::F32((-1.0).into()), |val| {
+    Val::F32(val.into())
+});
+impl_result_return_type!(F64, &[ValType::F64], Val::F64(F64::from(-1.0)), |val| {
+    Val::F64(val)
+});
 
 impl WasmFunctionReturnType for Result<()> {
     const WASM_TYPES: &'static [ValType] = &[];

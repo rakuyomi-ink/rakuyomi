@@ -33,28 +33,22 @@ pub fn register_js_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
 type FFIResult = Result<i32>;
 
 enum ResultContext {
-    // Success,
     #[allow(clippy::enum_variant_names)]
     MissingResult,
     InvalidContext,
     InvalidString,
     #[cfg(not(feature = "all"))]
     InvalidRuleList,
-    // InvalidHandler,
-    // InvalidRequest,
 }
 
 impl From<ResultContext> for i32 {
     fn from(result: ResultContext) -> Self {
         match result {
-            // Result::Success => 0,
             ResultContext::MissingResult => -1,
             ResultContext::InvalidContext => -2,
             ResultContext::InvalidString => -3,
             #[cfg(not(feature = "all"))]
             ResultContext::InvalidRuleList => -6,
-            // ResultContext::InvalidHandler => -4,
-            // ResultContext::InvalidRequest => -5,
         }
     }
 }
@@ -84,7 +78,7 @@ fn context_eval(mut caller: Caller<'_, WasmStore>, ctx_id: i32, src: Option<Stri
         return Ok(ResultContext::MissingResult.into());
     };
 
-    Ok(store.store_std_value(Value::String(result_string).into(), None) as i32)
+    Ok(store.store_std_value(Value::String(result_string).into()) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -111,7 +105,7 @@ fn context_get(mut caller: Caller<'_, WasmStore>, ctx_id: i32, name: Option<Stri
         return Ok(ResultContext::MissingResult.into());
     };
 
-    Ok(store.store_std_value(Value::String(result_string).into(), None) as i32)
+    Ok(store.store_std_value(Value::String(result_string).into()) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -239,7 +233,7 @@ fn webview_eval(
 
         let value = executor::block_on(webview.eval(&code))?;
 
-        Ok(store.store_std_value(Value::String(value).into(), None) as i32)
+        Ok(store.store_std_value(Value::String(value).into()) as i32)
     }
 
     #[cfg(feature = "all")]

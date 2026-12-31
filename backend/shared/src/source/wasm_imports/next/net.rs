@@ -1,13 +1,9 @@
-#[cfg(all(not(feature = "ffi"), feature = "all"))]
-use crate::source::wasm_store::ResponseData;
 use crate::{
     source::wasm_imports::net::{get_building_request, DEFAULT_USER_AGENT},
     util::has_internet_connection,
 };
 use anyhow::{Context, Result};
 use futures::executor;
-#[cfg(all(not(feature = "ffi"), feature = "all"))]
-use log::warn;
 use reqwest::Method;
 
 use wasm_macros::{aidoku_wasm_function, register_wasm_function};
@@ -31,37 +27,30 @@ pub enum HttpMethod {
 }
 
 pub fn register_net_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
-    register_wasm_function!(linker, "net", "init", init)?; // OK
-    register_wasm_function!(linker, "net", "send", send)?; // OK
-    register_wasm_function!(linker, "net", "send_all", send_all)?; // OK
-    register_wasm_function!(linker, "net", "set_url", set_url)?; // OK
-    register_wasm_function!(linker, "net", "set_header", set_header)?; // OK
-    register_wasm_function!(linker, "net", "set_body", set_body)?; // OK
-    register_wasm_function!(linker, "net", "set_timeout", set_timeout)?; // OK
-    register_wasm_function!(linker, "net", "data_len", data_len)?; // OK
-    register_wasm_function!(linker, "net", "read_data", read_data)?; // OK
-    register_wasm_function!(linker, "net", "get_url", get_url)?; // OK
-    register_wasm_function!(linker, "net", "get_image", get_image)?; // OK
-    register_wasm_function!(linker, "net", "get_status_code", get_status_code)?; // OK
-    register_wasm_function!(linker, "net", "get_header", get_header)?; // OK
-    register_wasm_function!(linker, "net", "html", html)?; // OK
-    register_wasm_function!(linker, "net", "set_rate_limit", set_rate_limit)?; // OK
+    register_wasm_function!(linker, "net", "init", init)?;
+    register_wasm_function!(linker, "net", "send", send)?;
+    register_wasm_function!(linker, "net", "send_all", send_all)?;
+    register_wasm_function!(linker, "net", "set_url", set_url)?;
+    register_wasm_function!(linker, "net", "set_header", set_header)?;
+    register_wasm_function!(linker, "net", "set_body", set_body)?;
+    register_wasm_function!(linker, "net", "set_timeout", set_timeout)?;
+    register_wasm_function!(linker, "net", "data_len", data_len)?;
+    register_wasm_function!(linker, "net", "read_data", read_data)?;
+    register_wasm_function!(linker, "net", "get_url", get_url)?;
+    register_wasm_function!(linker, "net", "get_image", get_image)?;
+    register_wasm_function!(linker, "net", "get_status_code", get_status_code)?;
+    register_wasm_function!(linker, "net", "get_header", get_header)?;
+    register_wasm_function!(linker, "net", "html", html)?;
+    register_wasm_function!(linker, "net", "set_rate_limit", set_rate_limit)?;
 
     Ok(())
 }
 
-#[allow(dead_code)]
 enum ResultContext {
     Success,
     InvalidDescriptor,
-    InvalidString,
     InvalidMethod,
-    InvalidUrl,
-    // InvalidHtml,
-    // InvalidBufferSize,
     MissingData,
-    MissingResponse,
-    // MissingUrl,
     RequestError,
     FailedMemoryWrite,
     NotAnImage,
@@ -69,21 +58,7 @@ enum ResultContext {
 
 impl From<ResultContext> for Result<i32> {
     fn from(result: ResultContext) -> Self {
-        match result {
-            ResultContext::Success => Ok(0),
-            ResultContext::InvalidDescriptor => Ok(-1),
-            ResultContext::InvalidString => Ok(-2),
-            ResultContext::InvalidMethod => Ok(-3),
-            ResultContext::InvalidUrl => Ok(-4),
-            // Result::InvalidHtml => -5,
-            // Result::InvalidBufferSize => Ok(-6),
-            ResultContext::MissingData => Ok(-7),
-            ResultContext::MissingResponse => Ok(-8),
-            // Result::MissingUrl => Ok(-9),
-            ResultContext::RequestError => Ok(-10),
-            ResultContext::FailedMemoryWrite => Ok(-11),
-            ResultContext::NotAnImage => Ok(-12),
-        }
+        Ok(result.into())
     }
 }
 
@@ -92,14 +67,8 @@ impl From<ResultContext> for i32 {
         match result {
             ResultContext::Success => 0,
             ResultContext::InvalidDescriptor => -1,
-            ResultContext::InvalidString => -2,
             ResultContext::InvalidMethod => -3,
-            ResultContext::InvalidUrl => -4,
-            // Result::InvalidHtml => -5,
-            // Result::InvalidBufferSize => Ok(-6),
             ResultContext::MissingData => -7,
-            ResultContext::MissingResponse => -8,
-            // Result::MissingUrl => Ok(-9),
             ResultContext::RequestError => -10,
             ResultContext::FailedMemoryWrite => -11,
             ResultContext::NotAnImage => -12,
@@ -137,8 +106,6 @@ fn init(mut caller: Caller<'_, WasmStore>, method: i32) -> FFIResult {
     };
     let wasm_store = caller.data_mut();
 
-    // TODO maybe also return a mut reference in create_request to building state?
-    // should help with type safety down below. or maybe not idk ig its fine
     let request_descriptor = wasm_store.create_request();
     let Some(request) = get_building_request(wasm_store, request_descriptor).ok() else {
         return ResultContext::FailedMemoryWrite.into();
@@ -172,8 +139,6 @@ fn send_all(mut caller: Caller<'_, WasmStore>, rd: i32, len: i32) -> FFIResult {
 
     let store = caller.data_mut();
     let cancellation_token = store.context.cancellation_token.clone();
-    #[cfg(all(not(feature = "ffi"), feature = "all"))]
-    let client = store.http_client().clone();
 
     let has_internet_connection =
         executor::block_on(cancellation_token.run_until_cancelled(has_internet_connection()))
@@ -188,64 +153,11 @@ fn send_all(mut caller: Caller<'_, WasmStore>, rd: i32, len: i32) -> FFIResult {
         };
         store.rate_limit_acquire();
 
-        let request_builder = get_building_request(store, request_descriptor_i32)?;
-        #[cfg(all(not(feature = "ffi"), feature = "all"))]
-        let request =
-            reqwest::Request::try_from(&*request_builder).context("failed to build request")?;
-
-        #[cfg(all(not(feature = "ffi"), feature = "all"))]
-        let warn_cancellation = || {
-            warn!(
-                "request to {:?} was cancelled mid-flight!",
-                request_builder.url
-            );
-        };
-
-        #[cfg(all(not(feature = "ffi"), feature = "all"))]
-        let response = match executor::block_on(
-            cancellation_token.run_until_cancelled(client.execute(request)),
-        ) {
-            Some(response) => response
-                .map_err(|err| {
-                    println!("request failed: {err}");
-                    err
-                })
-                .context("failed to execute request")?,
-            _ => {
-                warn_cancellation();
-                anyhow::bail!("request was cancelled mid-flight");
-            }
-        };
-
-        #[cfg(all(not(feature = "ffi"), feature = "all"))]
-        let response_data = ResponseData {
-            url: response.url().clone(),
-            headers: response.headers().clone(),
-            status_code: response.status(),
-            body: match executor::block_on(cancellation_token.run_until_cancelled(response.bytes()))
-            {
-                Some(bytes) => bytes
-                    .context("failed to read response bytes")
-                    .map(|bytes| bytes.to_vec())
-                    .ok(),
-                _ => {
-                    warn_cancellation();
-                    anyhow::bail!("request was cancelled mid-flight while reading body");
-                }
-            },
-            bytes_read: 0,
-        };
-
-        #[cfg(any(feature = "ffi", not(feature = "all")))]
-        let response_data =
-            (crate::source::wasm_imports::net::NET_SEND
-                .get()
-                .context("Please set NET_SEND")?)(&cancellation_token, &request_builder)
-            .map_err(|err| {
-                println!("request failed: {err}");
-                err
-            })
-            .context("failed to execute request")?;
+        let response_data = crate::source::wasm_imports::net::execute_request(
+            &cancellation_token,
+            store,
+            request_descriptor_i32,
+        )?;
 
         *store
             .get_mut_request(request_descriptor_i32)
@@ -360,9 +272,9 @@ fn set_rate_limit(
     let store = caller.data_mut();
 
     let time_unit = match unit {
-        0 => 1,    // seconds
-        1 => 60,   // minutes
-        2 => 3600, // hours
+        0 => 1,
+        1 => 60,
+        2 => 3600,
         _ => 0,
     };
 

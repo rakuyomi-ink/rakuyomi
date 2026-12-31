@@ -1,12 +1,6 @@
-// Browser-ish Web APIs needed by plugins: Headers, FormData, Blob,
-// FileReader, URLSearchParams, URL, a minimal Intl.DateTimeFormat, timers,
-// AbortController and console. All backed by the synchronous host functions.
 
 import { b64Encode, bytesToStr, toBytes } from "./b64";
 
-// ---------------------------------------------------------------------------
-// Headers
-// ---------------------------------------------------------------------------
 
 export class Headers {
   _map: Record<string, string> = {};
@@ -67,9 +61,6 @@ export class Headers {
   }
 }
 
-// ---------------------------------------------------------------------------
-// FormData
-// ---------------------------------------------------------------------------
 
 export interface FormDataEntry {
   name: string;
@@ -125,9 +116,6 @@ export class FormData {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Blob / FileReader
-// ---------------------------------------------------------------------------
 
 function concatBytes(parts: unknown[]): Uint8Array {
   const byteParts = parts.map((p) => toBytes(p));
@@ -194,9 +182,6 @@ export class FileReader {
   }
 }
 
-// ---------------------------------------------------------------------------
-// URLSearchParams / URL
-// ---------------------------------------------------------------------------
 
 export class URLSearchParams {
   private params: [string, string][] = [];
@@ -376,9 +361,6 @@ export class URL {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Intl shim (minimal DateTimeFormat)
-// ---------------------------------------------------------------------------
 
 const INTL_MONTHS = [
   "January",
@@ -484,9 +466,6 @@ export const intl = {
   DateTimeFormat,
 };
 
-// ---------------------------------------------------------------------------
-// timers (synchronous, blocking the worker -- fine for scripts)
-// ---------------------------------------------------------------------------
 
 let timerSeq = 0;
 
@@ -511,9 +490,6 @@ export function setInterval(): number {
 
 export function clearInterval(): void {}
 
-// ---------------------------------------------------------------------------
-// AbortController (no-op signal)
-// ---------------------------------------------------------------------------
 
 export class AbortController {
   signal: { aborted: boolean } = { aborted: false };
@@ -523,9 +499,6 @@ export class AbortController {
   }
 }
 
-// ---------------------------------------------------------------------------
-// console (forwarded to the host log)
-// ---------------------------------------------------------------------------
 
 function consoleFormat(v: unknown): string {
   if (typeof v === "string") return v;

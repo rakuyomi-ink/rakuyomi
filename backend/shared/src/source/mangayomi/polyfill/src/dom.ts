@@ -1,9 +1,3 @@
-// `Document`/`Element` (eval/javascript/b_document.dart / b_element.dart):
-// DOM access is delegated to the host (`js/bridge.rs`, backed by
-// `dom_query`). Elements are opaque host-side keys; a miss registers a null
-// slot and every access on it resolves to the empty string, exactly like the
-// app. `hasAttr` keeps the app's quirk of passing `this.html` (the app
-// always resolves it to `false`).
 
 export class Element {
     key: string;
@@ -103,8 +97,6 @@ export class Element {
         return sendMessage("ele_attr", JSON.stringify([attr, this.key]));
     }
     hasAttr(attr: string): string {
-        // The app sends `this.html` here (undefined on an Element, so it
-        // serialises as `null`); the host always resolves it to `false`.
         return sendMessage("ele_has_attr", JSON.stringify([undefined, attr]));
     }
 }

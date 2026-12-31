@@ -41,9 +41,12 @@ pub async fn refresh_manga_details(
     db.upsert_cached_manga_details(id, &manga_details).await?;
 
     if let Some(url) = &manga_details.cover_url {
-        chapter_storage
+        if let Err(err) = chapter_storage
             .cached_poster(token, id, || source.get_image_request(url.to_owned(), None))
-            .await?;
+            .await
+        {
+            log::warn!("failed to fetch poster for {}: {:#}", id.value(), err);
+        }
     }
 
     Ok(manga_details.status)

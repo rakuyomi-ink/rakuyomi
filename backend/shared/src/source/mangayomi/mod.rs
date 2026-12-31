@@ -10,6 +10,7 @@ pub mod html;
 pub mod js;
 pub mod model;
 pub mod runtime;
+mod worker;
 pub mod xpath;
 
 use std::{
@@ -17,7 +18,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::UNIX_EPOCH,
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -30,12 +30,14 @@ use url::Url;
 use crate::{
     resource_usage::ResourceRegistry,
     source::{
+        manga_to_aidoku,
         model::{Manga, Page, SettingDefinition},
+        probe_cache,
         source_settings::SourceSettings,
-        BlockingSource, SourceFeatures, SourceInfo, SourceManifest, SourceMeta,
+        SourceFeatures, SourceInfo, SourceManifest,
     },
     source_manager::SourceManager,
-    util::DEFAULT_USER_AGENT,
+    util::{json_string_array, DEFAULT_USER_AGENT},
 };
 
 use self::{
@@ -94,15 +96,11 @@ struct ProbeCache {
 }
 
 fn probe_cache_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    let stem = name
-        .strip_suffix(MANGA_YOMI_FILE_SUFFIX)
-        .or_else(|| name.strip_suffix(MANGA_YOMI_JS_FILE_SUFFIX))
-        .unwrap_or(name);
-    path.with_file_name(format!("{stem}{MANGA_YOMI_PROBE_SUFFIX}"))
+    probe_cache::path(
+        path,
+        &[MANGA_YOMI_FILE_SUFFIX, MANGA_YOMI_JS_FILE_SUFFIX],
+        MANGA_YOMI_PROBE_SUFFIX,
+    )
 }
 
 /// Returns the cached metadata when it matches the extension fingerprint.
@@ -120,12 +118,7 @@ fn write_probe_cache(path: &Path, len: u64, mtime_ns: u128, meta: &ProbeMeta) {
         extension_mtime_ns: mtime_ns,
         meta: meta.clone(),
     };
-    let result = serde_json::to_vec(&cache)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| fs::write(probe_cache_path(path), bytes).map_err(anyhow::Error::from));
-    if let Err(err) = result {
-        log::warn!("failed to write probe cache for {}: {err}", path.display());
-    }
+    probe_cache::write(path, &probe_cache_path(path), &cache);
 }
 
 impl MangayomiProvider for MangayomiRuntime {
@@ -284,20 +277,9 @@ impl MangayomiSource {
         // frontend matches installed sources against. Fall back to the
         // extension's `sourceCodeUrl` (often absent from the stored
         // metadata) when no meta file exists.
-        let source_of_source = {
-            let meta_file = BlockingSource::meta_source_path(path)?;
-            let mut source_of_source = meta.source_code_url.clone();
-            if meta_file.exists() {
-                let meta: SourceMeta = serde_json::from_str(
-                    &fs::read_to_string(&meta_file)
-                        .with_context(|| format!("failed to read meta file {:?}", meta_file))?,
-                )?;
-                if let Some(from) = meta.source_of_source {
-                    source_of_source = Some(from);
-                }
-            }
-            source_of_source
-        };
+        let source_of_source = probe_cache::read_meta(path)?
+            .and_then(|meta| meta.source_of_source)
+            .or_else(|| meta.source_code_url.clone());
 
         // Dispatch by file suffix first (it is the ground truth for the
         // stored code); the `sourceCodeLanguage` metadata covers misnamed
@@ -331,14 +313,7 @@ impl MangayomiSource {
         // Eager cache hit: reading the stored metadata is cheap, so the
         // source starts fully probed. On a miss the extension is not booted;
         // `ensure_probed` does that on first use instead.
-        let stat = fs::metadata(path)
-            .with_context(|| format!("failed to stat extension file {}", path.display()))?;
-        let extension_len = stat.len();
-        let extension_mtime_ns = stat
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
+        let (extension_len, extension_mtime_ns) = probe_cache::fingerprint(path, "extension file")?;
         let probe = match extension_mtime_ns
             .and_then(|mtime| read_probe_cache(path, extension_len, mtime))
         {
@@ -408,12 +383,7 @@ impl MangayomiSource {
     /// is mid-probe the lock is contended, so `try_lock` yields the
     /// placeholder instead of blocking the caller.
     fn probed(&self) -> Option<Arc<ProbedMangayomi>> {
-        self.probe
-            .try_lock()
-            .ok()?
-            .as_ref()
-            .and_then(|outcome| outcome.as_ref().ok())
-            .cloned()
+        probe_cache::cached_probe(&self.probe)
     }
 
     /// The source manifest: the probed one once available, the
@@ -453,32 +423,18 @@ impl MangayomiSource {
     /// outcome is cached, so an extension that fails to probe errors fast on
     /// every later call.
     pub(crate) fn ensure_probed(&self) -> Result<Arc<ProbedMangayomi>> {
-        let mut guard = self.probe.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone().map_err(|error| anyhow!("{error}"));
-        }
-        let outcome = self
-            .run_probe()
-            .map(Arc::new)
-            .map_err(|error| format!("{error:#}"));
-        if let Err(error) = &outcome {
-            log::warn!("failed to probe MangaYomi extension {}: {error}", self.id);
-        }
-        *guard = Some(outcome.clone());
-        outcome.map_err(|error| anyhow!("{error}"))
+        probe_cache::ensure_probed(
+            &self.probe,
+            &format!("MangaYomi extension {}", self.id),
+            || self.run_probe(),
+        )
     }
 
     /// Boots the extension (or reads the probe cache) and builds the probed
     /// state from the collected metadata.
     fn run_probe(&self) -> Result<ProbedMangayomi> {
-        let stat = fs::metadata(&self.path)
-            .with_context(|| format!("failed to stat extension file {}", self.path.display()))?;
-        let extension_len = stat.len();
-        let extension_mtime_ns = stat
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
+        let (extension_len, extension_mtime_ns) =
+            probe_cache::fingerprint(&self.path, "extension file")?;
         let probe = match extension_mtime_ns
             .and_then(|mtime| read_probe_cache(&self.path, extension_len, mtime))
         {
@@ -604,25 +560,7 @@ impl MangayomiSource {
     /// Converts rakuyomi mangas to the aidoku representation used by the
     /// next-SDK shaped results.
     fn aidoku_mangas(&self, mangas: Vec<Manga>) -> Vec<aidoku::Manga> {
-        mangas
-            .into_iter()
-            .map(|manga| aidoku::Manga {
-                key: manga.id.clone(),
-                title: manga.title.unwrap_or_default(),
-                cover: manga.cover_url.map(|u| u.to_string()),
-                artists: manga.artist.map(|a| vec![a]),
-                authors: manga.author.map(|a| vec![a]),
-                description: manga.description,
-                url: manga.url.map(|u| u.to_string()),
-                tags: manga.tags,
-                status: aidoku::MangaStatus::Unknown,
-                content_rating: aidoku::ContentRating::Unknown,
-                viewer: aidoku::Viewer::Unknown,
-                update_strategy: aidoku::UpdateStrategy::Never,
-                next_update_time: None,
-                chapters: None,
-            })
-            .collect()
+        mangas.into_iter().map(manga_to_aidoku).collect()
     }
 
     /// Implements `get_manga_list`: `getPopular` (or `getLatestUpdates` for
@@ -733,50 +671,28 @@ impl MangayomiSource {
     ) -> Result<Request> {
         self.ensure_probed()?;
         let headers = self.headers();
-        let mut builder = crate::tls::client_builder()
-            .build()
-            .context("failed to build HTTP client")?
-            .request(Method::GET, url.clone());
-        let mut header_map = HeaderMap::new();
+        let mut request = Request::new(Method::GET, url.clone());
         for (key, value) in &headers {
             if let (Ok(name), Ok(v)) = (
                 reqwest::header::HeaderName::from_bytes(key.as_bytes()),
                 reqwest::header::HeaderValue::from_str(value),
             ) {
-                header_map.insert(name, v);
+                request.headers_mut().insert(name, v);
             }
         }
-        if !header_map.contains_key(reqwest::header::USER_AGENT) {
-            header_map.insert(
+        if !request.headers().contains_key(reqwest::header::USER_AGENT) {
+            request.headers_mut().insert(
                 reqwest::header::USER_AGENT,
                 reqwest::header::HeaderValue::from_static(DEFAULT_USER_AGENT),
             );
         }
-        builder = builder.headers(header_map);
-        let mut request = builder
-            .build()
-            .with_context(|| format!("failed to build image request for {}", url))?;
 
         // Apply the same per-domain user-agent / cookie overrides as the
         // extension runtime, so cookie-synced sessions reach image hosts too
         // (issue #338). Cookies are only applied for https image URLs; the
         // User-Agent override is unconditional.
-        let (override_ua, cookie_value) =
-            crate::cookie_store::get_user_agent_and_cookie_header_for_url(request.url());
-        if let Some(ua) = override_ua {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&ua) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::USER_AGENT, header);
-            }
-        }
-        if let Some(cookies) = cookie_value {
-            if let Ok(header) = reqwest::header::HeaderValue::from_str(&cookies) {
-                request
-                    .headers_mut()
-                    .insert(reqwest::header::COOKIE, header);
-            }
-        }
+        let request_url = request.url().clone();
+        let _ = crate::cookie_store::apply_request_overrides(&request_url, request.headers_mut());
 
         Ok(request)
     }
@@ -863,22 +779,7 @@ impl MangayomiSource {
         if needs_details {
             let value = self.invoke("getDetail", json!([manga.key.clone()]))?;
             let updated = model::manga_from_value(&self.id, &state.base_url, &value);
-            Ok(aidoku::Manga {
-                key: updated.id.clone(),
-                title: updated.title.unwrap_or_default(),
-                cover: updated.cover_url.map(|u| u.to_string()),
-                artists: updated.artist.map(|a| vec![a]),
-                authors: updated.author.map(|a| vec![a]),
-                description: updated.description,
-                url: updated.url.map(|u| u.to_string()),
-                tags: updated.tags,
-                status: aidoku::MangaStatus::Unknown,
-                content_rating: aidoku::ContentRating::Unknown,
-                viewer: aidoku::Viewer::Unknown,
-                update_strategy: aidoku::UpdateStrategy::Never,
-                next_update_time: None,
-                chapters: None,
-            })
+            Ok(manga_to_aidoku(updated))
         } else {
             Ok(manga)
         }
@@ -945,16 +846,19 @@ fn setting_definitions(runtime: &dyn MangayomiProvider) -> Result<Vec<SettingDef
         if key.is_empty() {
             continue;
         }
+        let title = |value: &Value| {
+            value
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(key)
+                .to_string()
+        };
         if let Some(pref) = item
             .get("checkBoxPreference")
             .or_else(|| item.get("switchPreferenceCompat"))
         {
             out.push(SettingDefinition::Switch {
-                title: pref
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or(key)
-                    .to_string(),
+                title: title(pref),
                 key: key.to_string(),
                 default: pref.get("value").and_then(Value::as_bool).unwrap_or(false),
             });
@@ -975,36 +879,14 @@ fn setting_definitions(runtime: &dyn MangayomiProvider) -> Result<Vec<SettingDef
                 });
             } else if let Some(default) = value.as_bool() {
                 out.push(SettingDefinition::Switch {
-                    title: item
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(key)
-                        .to_string(),
+                    title: title(item),
                     key: key.to_string(),
                     default,
                 });
             }
         } else if let Some(pref) = item.get("listPreference") {
-            let entries: Vec<String> = pref
-                .get("entries")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let entry_values: Vec<String> = pref
-                .get("entryValues")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let entries = json_string_array(pref, "entries").unwrap_or_default();
+            let entry_values = json_string_array(pref, "entryValues").unwrap_or_default();
             let index = pref.get("valueIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
             let values = if entry_values.is_empty() {
                 entries.clone()
@@ -1017,11 +899,7 @@ fn setting_definitions(runtime: &dyn MangayomiProvider) -> Result<Vec<SettingDef
                 .or_else(|| values.first().cloned());
             if !values.is_empty() {
                 out.push(SettingDefinition::Select {
-                    title: pref
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(key)
-                        .to_string(),
+                    title: title(pref),
                     key: key.to_string(),
                     values,
                     titles: if entries.is_empty() {
@@ -1033,43 +911,12 @@ fn setting_definitions(runtime: &dyn MangayomiProvider) -> Result<Vec<SettingDef
                 });
             }
         } else if let Some(pref) = item.get("multiSelectListPreference") {
-            let entries: Vec<String> = pref
-                .get("entries")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let entry_values: Vec<String> = pref
-                .get("entryValues")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let default: Vec<String> = pref
-                .get("values")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let entries = json_string_array(pref, "entries").unwrap_or_default();
+            let entry_values = json_string_array(pref, "entryValues").unwrap_or_default();
+            let default = json_string_array(pref, "values").unwrap_or_default();
             if !entry_values.is_empty() {
                 out.push(SettingDefinition::MultiSelect {
-                    title: pref
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(key)
-                        .to_string(),
+                    title: title(pref),
                     key: key.to_string(),
                     values: entry_values,
                     titles: if entries.is_empty() {
@@ -1154,6 +1001,33 @@ mod tests {
             }],
         };
         write_probe_cache(&extension, 14, 12345, &meta);
+        let raw = fs::read_to_string(probe_cache_path(&extension)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("probe cache should be a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "base_url",
+                "extension_len",
+                "extension_mtime_ns",
+                "setting_definitions",
+                "supports_latest"
+            ]
+        );
+        assert_eq!(json["extension_len"], 14);
+        assert_eq!(json["extension_mtime_ns"], 12345);
+        assert_eq!(json["base_url"], "https://example.com");
+        assert_eq!(json["supports_latest"], true);
+        assert_eq!(
+            json["setting_definitions"],
+            serde_json::json!([{"type": "switch", "title": "T", "key": "k", "default": true}])
+        );
         let cached = read_probe_cache(&extension, 14, 12345).expect("cache should hit");
         assert_eq!(cached.base_url, meta.base_url);
         assert_eq!(cached.supports_latest, meta.supports_latest);

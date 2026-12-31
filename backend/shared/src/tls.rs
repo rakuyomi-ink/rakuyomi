@@ -1,10 +1,10 @@
 use log::warn;
 use once_cell::sync::Lazy;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::SignatureScheme;
-use std::sync::{Arc, RwLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 /// Global proxy URL configuration. When set, all reqwest clients created
 /// through [`client_builder`] will route traffic through this proxy.
@@ -19,6 +19,16 @@ pub fn set_proxy_url(url: Option<String>) {
         Ok(mut guard) => *guard = url,
         Err(e) => warn!("PROXY_URL lock poisoned, cannot update proxy setting: {e}"),
     }
+    shared_clients()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn shared_clients() -> &'static RwLock<HashMap<ClientKey, reqwest::Client>> {
+    static CLIENTS: Lazy<RwLock<HashMap<ClientKey, reqwest::Client>>> =
+        Lazy::new(|| RwLock::new(HashMap::new()));
+    &CLIENTS
 }
 
 /// Read the currently configured proxy URL, if any.
@@ -32,37 +42,11 @@ pub fn proxy_url() -> Option<String> {
     }
 }
 
-fn apply_proxy(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    let url = match PROXY_URL.read() {
-        Ok(guard) => guard.clone(),
-        Err(e) => {
-            warn!("PROXY_URL lock poisoned, skipping proxy configuration: {e}");
-            return builder;
-        }
-    };
-    match url.as_ref() {
-        Some(url) => match reqwest::Proxy::all(url) {
-            Ok(proxy) => builder.proxy(proxy),
-            Err(e) => {
-                warn!("invalid proxy URL: {e}");
-                builder
-            }
-        },
-        None => builder,
-    }
-}
-
-fn apply_proxy_blocking(
-    builder: reqwest::blocking::ClientBuilder,
-) -> reqwest::blocking::ClientBuilder {
-    let url = match PROXY_URL.read() {
-        Ok(guard) => guard.clone(),
-        Err(e) => {
-            warn!("PROXY_URL lock poisoned, skipping proxy configuration: {e}");
-            return builder;
-        }
-    };
-    match url.as_ref() {
+fn client_builder_for_proxy(proxy_url: Option<&str>) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .user_agent(concat!("rakuyomi/", env!("CARGO_PKG_VERSION")))
+        .use_preconfigured_tls(base_tls_config());
+    match proxy_url {
         Some(url) => match reqwest::Proxy::all(url) {
             Ok(proxy) => builder.proxy(proxy),
             Err(e) => {
@@ -96,41 +80,70 @@ fn base_config_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::
 /// Creates a reqwest ClientBuilder configured with the standard WebPKI root trust store
 /// and the currently configured global proxy.
 pub fn client_builder() -> reqwest::ClientBuilder {
-    apply_proxy(
-        reqwest::Client::builder()
-            .user_agent(concat!("rakuyomi/", env!("CARGO_PKG_VERSION")))
-            .use_preconfigured_tls(base_tls_config()),
-    )
+    let proxy = proxy_url();
+    client_builder_for_proxy(proxy.as_deref())
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClientKey {
+    proxy: Option<String>,
+    timeout: Duration,
+    connect_timeout: Option<Duration>,
+    user_agent: Option<&'static str>,
+}
+
+pub(crate) fn shared_client(
+    timeout: Duration,
+    connect_timeout: Option<Duration>,
+    user_agent: Option<&'static str>,
+) -> reqwest::Result<reqwest::Client> {
+    let proxy = proxy_url();
+    let key = ClientKey {
+        proxy: proxy.clone(),
+        timeout,
+        connect_timeout,
+        user_agent,
+    };
+    if let Some(client) = shared_clients()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return Ok(client.clone());
+    }
+
+    let mut builder = client_builder_for_proxy(proxy.as_deref()).timeout(timeout);
+    if let Some(connect_timeout) = connect_timeout {
+        builder = builder.connect_timeout(connect_timeout);
+    }
+    if let Some(user_agent) = user_agent {
+        builder = builder.user_agent(user_agent);
+    }
+    let client = builder.build()?;
+    shared_clients()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, client.clone());
+    Ok(client)
 }
 
 /// Creates a blocking reqwest ClientBuilder configured with the standard
 /// WebPKI root trust store and the currently configured global proxy.
 pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
-    apply_proxy_blocking(
-        reqwest::blocking::Client::builder()
-            .user_agent(concat!("rakuyomi/", env!("CARGO_PKG_VERSION")))
-            .use_preconfigured_tls(base_tls_config()),
-    )
-}
-
-/// Creates a reqwest ClientBuilder that disables certificate validation.
-///
-/// # Warning
-/// This builder accepts all certificates without verification and should **only** be used
-/// for testing or non-production scenarios where certificate validation is not required.
-/// Using this in production bypasses critical security checks.
-pub fn client_builder_insecure() -> reqwest::ClientBuilder {
-    static CONFIG: Lazy<rustls::ClientConfig> = Lazy::new(|| {
-        base_config_builder()
-            .dangerous()
-            .with_custom_certificate_verifier(VERIFIER.clone())
-            .with_no_client_auth()
-    });
-    apply_proxy(
-        reqwest::Client::builder()
-            .user_agent(concat!("rakuyomi/", env!("CARGO_PKG_VERSION")))
-            .use_preconfigured_tls(CONFIG.clone()),
-    )
+    let proxy = proxy_url();
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!("rakuyomi/", env!("CARGO_PKG_VERSION")))
+        .use_preconfigured_tls(base_tls_config());
+    match proxy.as_deref() {
+        Some(url) => match reqwest::Proxy::all(url) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(e) => {
+                warn!("invalid proxy URL: {e}");
+                builder
+            }
+        },
+        None => builder,
+    }
 }
 
 /// Test whether a given proxy URL is reachable by making a lightweight HTTP request
@@ -150,51 +163,6 @@ pub async fn test_proxy(proxy_url: &str) -> anyhow::Result<()> {
         Ok(())
     } else {
         anyhow::bail!("proxy returned HTTP {}", resp.status());
-    }
-}
-
-static VERIFIER: Lazy<Arc<AcceptAllVerifier>> = Lazy::new(|| {
-    let provider = rustls::crypto::ring::default_provider();
-    Arc::new(AcceptAllVerifier(
-        provider.signature_verification_algorithms,
-    ))
-});
-
-#[derive(Debug)]
-struct AcceptAllVerifier(WebPkiSupportedAlgorithms);
-
-impl ServerCertVerifier for AcceptAllVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.0)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.0)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_schemes()
     }
 }
 
@@ -278,20 +246,6 @@ mod tests {
         assert!(resp.is_ok());
     }
 
-    #[tokio::test]
-    #[ignore] // requires network
-    async fn insecure_builder_works() {
-        let client = client_builder_insecure()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .expect("failed to build insecure client");
-        let resp = client.get("https://example.com").send().await;
-        assert!(
-            resp.is_ok(),
-            "insecure client should be able to make requests"
-        );
-    }
-
     #[test]
     fn proxy_set_and_get() {
         let _guard = PROXY_LOCK.lock().unwrap();
@@ -341,15 +295,21 @@ mod tests {
     }
 
     #[test]
-    fn insecure_builder_creates_valid_client() {
+    fn shared_client_caches_by_key_and_proxy() {
         let _guard = PROXY_LOCK.lock().unwrap();
-        let client = client_builder_insecure()
-            .timeout(std::time::Duration::from_secs(5))
-            .build();
-        assert!(
-            client.is_ok(),
-            "client_builder_insecure should produce a valid client"
-        );
+        let build = || shared_client(Duration::from_millis(7), None, None).unwrap();
+        set_proxy_url(None);
+        build();
+        build();
+        set_proxy_url(Some("http://127.0.0.1:8080".to_string()));
+        build();
+        set_proxy_url(None);
+        assert!(shared_client(
+            Duration::from_secs(8),
+            Some(Duration::from_secs(1)),
+            Some("ua")
+        )
+        .is_ok());
     }
 
     #[test]

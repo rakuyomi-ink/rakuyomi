@@ -1,5 +1,3 @@
-// The app's `SharedPreferences` (eval/javascript/b_shared_preferences.dart):
-// get/set on the host-side preference map, keyed per extension.
 
 export class SharedPreferences {
     get(key: string): string {

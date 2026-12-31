@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Deserialize;
 use url::Url;
 
@@ -7,7 +7,7 @@ use crate::{
     settings::Settings,
 };
 
-use super::{build_client, get_json, Tracker};
+use super::{build_client, get_json, require_setting, Tracker};
 
 pub struct KavitaTracker;
 
@@ -23,12 +23,9 @@ impl Tracker for KavitaTracker {
         }
 
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         struct SeriesNode {
             id: i64,
             name: String,
-            pages_read: i64,
-            total_pages: i64,
         }
 
         let base_url = require_url(settings)?;
@@ -51,7 +48,7 @@ impl Tracker for KavitaTracker {
                 remote_media_id: series.id,
                 title: series.name,
                 url: Url::parse(&format!("{}/Series/{}", base_url, series.id)).ok(),
-                total_chapters: None, // Kavita tracks pages/volumes mostly
+                total_chapters: None,
                 total_volumes: None,
             })
             .collect())
@@ -63,16 +60,13 @@ impl Tracker for KavitaTracker {
         media_id: i64,
     ) -> Result<TrackingProgressSnapshot> {
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         struct SeriesDetail {
-            pages_read: i64,
-            total_pages: i64,
             user_review: Option<UserReview>,
         }
 
         #[derive(Deserialize)]
         struct UserReview {
-            status: i64, // 0: Want to Read, 1: Reading, 2: Read, 3: On Hold, 4: Dropped
+            status: i64,
         }
 
         let base_url = require_url(settings)?;
@@ -123,21 +117,17 @@ impl Tracker for KavitaTracker {
 }
 
 fn require_url(settings: &Settings) -> Result<&str> {
-    settings
-        .kavita
-        .url
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("Kavita URL is not configured")
+    require_setting(
+        settings.kavita.url.as_deref(),
+        "Kavita URL is not configured",
+    )
 }
 
 fn require_api_key(settings: &Settings) -> Result<&str> {
-    settings
-        .kavita
-        .api_key
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("Kavita API key is not configured")
+    require_setting(
+        settings.kavita.api_key.as_deref(),
+        "Kavita API key is not configured",
+    )
 }
 
 fn parse_status(status: i64) -> Option<TrackingStatus> {

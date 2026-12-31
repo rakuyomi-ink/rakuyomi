@@ -56,9 +56,7 @@ struct GenerateCodeResponse {
 async fn generate_code(
     Json(req): Json<GenerateCodeRequest>,
 ) -> Result<Json<GenerateCodeResponse>, AppError> {
-    let pairing_code = cookie_store::generate_pairing_code(&req.server_url)
-        .await
-        .map_err(AppError::from)?;
+    let pairing_code = cookie_store::generate_pairing_code(&req.server_url).await?;
     Ok(Json(GenerateCodeResponse { pairing_code }))
 }
 
@@ -83,9 +81,7 @@ async fn poll_pairing(
     }): StateExtractor<State>,
     Json(req): Json<PollPairingRequest>,
 ) -> Result<Json<PollPairingResponse>, AppError> {
-    let status = cookie_store::poll_pairing_status(&req.server_url, &req.pairing_code)
-        .await
-        .map_err(AppError::from)?;
+    let status = cookie_store::poll_pairing_status(&req.server_url, &req.pairing_code).await?;
 
     if status.paired {
         let mut settings = settings.lock().await;
@@ -131,8 +127,7 @@ async fn sync_all(
 
     let data =
         cookie_store::sync_all_cookies(&server_url, chat_id, &device_name, api_token.as_deref())
-            .await
-            .map_err(AppError::from)?;
+            .await?;
 
     let domains: Vec<String> = data.iter().map(|d| d.domain.clone()).collect();
     cookie_store::apply_synced_cookies(&data);
@@ -160,6 +155,7 @@ async fn unpair(
         s.cookie_sync_server_url = None;
         s.cookie_sync_device_name = None;
         s.cookie_sync_chat_id = None;
+        s.cookie_sync_api_token = None;
         s.save_to_file(&settings_path)?;
     }
     if let Some(store) = cookie_store::global_cookie_store() {
@@ -177,7 +173,6 @@ async fn unpair(
 #[derive(Serialize)]
 struct CookieInfo {
     name: String,
-    value: String,
     domain: String,
 }
 
@@ -207,7 +202,6 @@ async fn list_cookies() -> Json<ListCookiesResponse> {
                                 .iter()
                                 .map(|c| CookieInfo {
                                     name: c.name.clone(),
-                                    value: c.value.clone(),
                                     domain: c.domain.clone(),
                                 })
                                 .collect(),

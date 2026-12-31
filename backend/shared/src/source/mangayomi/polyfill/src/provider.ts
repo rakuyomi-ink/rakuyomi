@@ -1,5 +1,3 @@
-// `MProvider` base class (eval/javascript/b_m_provider.dart) and the
-// `jsonStringify` wrapper the host uses to invoke async extension methods.
 
 export class MProvider {
     get source(): MSource {
@@ -9,7 +7,7 @@ export class MProvider {
         throw new Error("supportsLatest not implemented");
     }
     getHeaders(_url: string): Record<string, string> {
-        throw new Error("getHeaders not implemented");
+        return {};
     }
     async getPopular(_page: number): Promise<unknown> {
         throw new Error("getPopular not implemented");

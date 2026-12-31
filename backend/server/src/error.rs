@@ -8,10 +8,7 @@ use axum::{
 use log::error;
 use serde::Serialize;
 
-use shared::usecases::{
-    fetch_manga_chapter::Error as FetchMangaChaptersError,
-    search_mangas::Error as SearchMangasError,
-};
+use shared::usecases::search_mangas::Error as SearchMangasError;
 
 pub(crate) fn setcap_hint() -> String {
     let bin_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("./server"));
@@ -24,7 +21,6 @@ pub(crate) fn setcap_hint() -> String {
 pub enum AppError {
     SourceNotFound,
     NotFound,
-    DownloadAllChaptersProgressNotFound,
     NetworkFailure(anyhow::Error),
     Other(anyhow::Error),
     MountTmpFs(anyhow::Error),
@@ -41,21 +37,12 @@ impl AppError {
             SearchMangasError::SourceError(e) => Self::NetworkFailure(e),
         }
     }
-
-    pub fn from_fetch_manga_chapters_error(value: FetchMangaChaptersError) -> Self {
-        match value {
-            FetchMangaChaptersError::DownloadError(e) => Self::NetworkFailure(e),
-            FetchMangaChaptersError::Other(e) => Self::Other(e),
-        }
-    }
 }
 
 impl From<&AppError> for StatusCode {
     fn from(value: &AppError) -> Self {
         match &value {
-            AppError::SourceNotFound
-            | AppError::NotFound
-            | AppError::DownloadAllChaptersProgressNotFound => StatusCode::NOT_FOUND,
+            AppError::SourceNotFound | AppError::NotFound => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -66,9 +53,6 @@ impl From<&AppError> for ErrorResponse {
         let message = match value {
             AppError::SourceNotFound => "Source was not found".to_string(),
             AppError::NotFound => "Requested item was not found".to_string(),
-            AppError::DownloadAllChaptersProgressNotFound => {
-                "No download is in progress.".to_string()
-            }
             AppError::NetworkFailure(e) => {
                 eprintln!("Networke error: {:?}", e);
                 format!(

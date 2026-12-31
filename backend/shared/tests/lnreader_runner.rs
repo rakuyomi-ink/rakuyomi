@@ -3,27 +3,20 @@
 //! A synthetic fixture plugin is served against a local HTTP server, so the
 //! full runner pipeline (plugin load, invoke dispatch, libs bindings, storage
 //! seeding, filters, url resolution, image requests) is verified without
-//! touching the network. The live-site end-to-end smoke test lives in
-//! `lnreader_source.rs`.
+//! touching the network.
 
-use std::{
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+mod common;
 
+use std::sync::Arc;
+
+use common::{manager, temp_sources_dir, FixtureServer};
 use serde_json::Value;
 use shared::{
-    settings::Settings,
     source::lnreader::LnReaderSource,
     source::model::{PublishingStatus, SettingDefinition},
     source::SourceBackend,
     source_collection::SourceCollection,
     source_manager::SourceManager,
-};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -32,145 +25,6 @@ fn lnreader(source: &shared::source::Source) -> &LnReaderSource {
         SourceBackend::LnReader(lnreader) => lnreader.as_ref(),
         _ => panic!("expected an LNReader source"),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Minimal fixture HTTP server
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-struct RecordedRequest {
-    method: String,
-    path: String,
-    query: String,
-    body: Vec<u8>,
-}
-
-struct FixtureServer {
-    addr: SocketAddr,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    _handle: std::thread::JoinHandle<()>,
-}
-
-impl FixtureServer {
-    async fn start() -> Self {
-        // Bind inside the server thread: a listener created on the test's
-        // current-thread runtime would have its readiness tracked by that
-        // runtime's driver, which is not polled while a synchronous plugin
-        // invoke is running, so the accept loop would never fire.
-        let (addr_tx, addr_rx) = tokio::sync::oneshot::channel::<SocketAddr>();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let handle = {
-            let requests = requests.clone();
-            std::thread::Builder::new()
-                .name("lnreader-fixture-server".to_string())
-                .spawn(move || {
-                    let runtime = tokio::runtime::Runtime::new().unwrap();
-                    runtime.block_on(async move {
-                        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                        let _ = addr_tx.send(listener.local_addr().unwrap());
-                        loop {
-                            let (stream, _peer) = match listener.accept().await {
-                                Ok(ok) => ok,
-                                Err(_) => break,
-                            };
-                            let requests = requests.clone();
-                            tokio::spawn(async move {
-                                handle_connection(stream, &requests).await;
-                            });
-                        }
-                    });
-                })
-                .unwrap()
-        };
-        let addr = addr_rx.await.unwrap();
-
-        FixtureServer {
-            addr,
-            requests,
-            _handle: handle,
-        }
-    }
-
-    fn base_url(&self) -> String {
-        format!("http://{}/", self.addr)
-    }
-
-    fn requests(&self) -> Vec<RecordedRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-
-    fn query_for(&self, path: &str) -> Option<String> {
-        self.requests()
-            .iter()
-            .rfind(|r| r.path == path)
-            .map(|r| r.query.clone())
-    }
-}
-
-async fn handle_connection(mut stream: TcpStream, requests: &Arc<Mutex<Vec<RecordedRequest>>>) {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        let n = match stream.read(&mut tmp).await {
-            Ok(n) if n > 0 => n,
-            _ => break,
-        };
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|p| p + 4)
-        .unwrap_or(buf.len());
-    let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = header_text.lines();
-    let request_line = lines.next().unwrap_or_default().to_string();
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let target = parts.next().unwrap_or_default().to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
-    let content_length: usize = lines
-        .find_map(|l| {
-            let lower = l.to_ascii_lowercase();
-            lower
-                .strip_prefix("content-length:")
-                .and_then(|v| v.trim().parse().ok())
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_length {
-        let mut tmp = [0u8; 4096];
-        let n = match stream.read(&mut tmp).await {
-            Ok(n) if n > 0 => n,
-            _ => break,
-        };
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let body = buf
-        .get(header_end..header_end + content_length)
-        .unwrap_or_default()
-        .to_vec();
-
-    requests.lock().unwrap().push(RecordedRequest {
-        method,
-        path: path.clone(),
-        query,
-        body,
-    });
-
-    let (status, content_type, response) = route(&path);
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        response.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&response).await;
 }
 
 fn route(path: &str) -> (&'static str, &'static str, Vec<u8>) {
@@ -368,25 +222,6 @@ const FALLBACK_PLUGIN: &str = r#"exports.default = {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-fn temp_sources_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rakuyomi-lnreader-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn manager(dir: &std::path::Path) -> Arc<tokio::sync::Mutex<SourceManager>> {
-    Arc::new(tokio::sync::Mutex::new(
-        SourceManager::from_folder(dir.to_path_buf(), Settings::default()).unwrap(),
-    ))
-}
-
 async fn install(
     manager: &Arc<tokio::sync::Mutex<SourceManager>>,
     id: &str,
@@ -407,14 +242,15 @@ async fn install(
 
 #[tokio::test]
 async fn runner_full_offline() {
-    let server = FixtureServer::start().await;
+    let server =
+        FixtureServer::start("lnreader-fixture-server", true, |_, path, _, _| route(path)).await;
     let base = server.base_url();
     let plugin_code = FIXTURE_PLUGIN.replace(
         "PORT",
         base.trim_end_matches('/').rsplit(':').next().unwrap(),
     );
 
-    let dir = temp_sources_dir("full");
+    let dir = temp_sources_dir("rakuyomi-lnreader", "full");
     let manager = manager(&dir);
     let source_id = install(&manager, "testplugin", &plugin_code).await;
 
@@ -644,7 +480,8 @@ async fn runner_full_offline() {
 
 #[tokio::test]
 async fn runner_url_fallback_without_resolve_url() {
-    let server = FixtureServer::start().await;
+    let server =
+        FixtureServer::start("lnreader-fixture-server", true, |_, path, _, _| route(path)).await;
     let base = server.base_url();
     let port = base
         .trim_end_matches('/')
@@ -654,7 +491,7 @@ async fn runner_url_fallback_without_resolve_url() {
         .to_string();
     let plugin_code = FALLBACK_PLUGIN.replace("PORT", &port);
 
-    let dir = temp_sources_dir("fallback");
+    let dir = temp_sources_dir("rakuyomi-lnreader", "fallback");
     let manager = manager(&dir);
     let source_id = install(&manager, "fallbackplugin", &plugin_code).await;
     let source = manager.lock().await.get_by_id(&source_id).unwrap().clone();
@@ -686,10 +523,11 @@ async fn runner_url_fallback_without_resolve_url() {
 
 #[tokio::test]
 async fn runner_rejects_invalid_plugins() {
-    let server = FixtureServer::start().await;
+    let server =
+        FixtureServer::start("lnreader-fixture-server", true, |_, path, _, _| route(path)).await;
     let _ = server;
 
-    let dir = temp_sources_dir("invalid");
+    let dir = temp_sources_dir("rakuyomi-lnreader", "invalid");
     let manager = manager(&dir);
 
     // not valid JavaScript at all
@@ -769,7 +607,8 @@ exports.default = {
   parseChapter: async function (path) { return 'chapter'; },
 };
 "#;
-    let server = FixtureServer::start().await;
+    let server =
+        FixtureServer::start("lnreader-fixture-server", true, |_, path, _, _| route(path)).await;
     let base = server.base_url();
     let port = base
         .trim_end_matches('/')
@@ -779,7 +618,7 @@ exports.default = {
         .to_string();
     let plugin_code = SETTINGS_PLUGIN.replace("PORT", &port);
 
-    let dir = temp_sources_dir("settings");
+    let dir = temp_sources_dir("rakuyomi-lnreader", "settings");
     let manager = manager(&dir);
     let source_id = install(&manager, "settingsplugin", &plugin_code).await;
     let source = manager.lock().await.get_by_id(&source_id).unwrap().clone();
@@ -894,14 +733,15 @@ async fn runner_lazy_probe_without_cache() {
     // A plugin loaded without its probe cache must not evaluate its JS at
     // load time: the manifest is the file-name placeholder until the first
     // method call probes the plugin (and rewrites the cache).
-    let server = FixtureServer::start().await;
+    let server =
+        FixtureServer::start("lnreader-fixture-server", true, |_, path, _, _| route(path)).await;
     let base = server.base_url();
     let plugin_code = FIXTURE_PLUGIN.replace(
         "PORT",
         base.trim_end_matches('/').rsplit(':').next().unwrap(),
     );
 
-    let dir = temp_sources_dir("lazy");
+    let dir = temp_sources_dir("rakuyomi-lnreader", "lazy");
     let manager = manager(&dir);
     let source_id = install(&manager, "testplugin", &plugin_code).await;
     let probe_path = manager.lock().await.lnreader_probe_path(&source_id);

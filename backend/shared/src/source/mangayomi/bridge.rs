@@ -123,6 +123,22 @@ pub(crate) fn map_set(v: &Value, key: &str, value: Value) {
     }
 }
 
+fn list_get(v: &Value, index: usize) -> Value {
+    match v {
+        Value::List(list) => list.borrow().get(index).cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+fn list_set(v: &Value, index: usize, value: Value) {
+    if let Value::List(list) = v {
+        let mut list = list.borrow_mut();
+        if let Some(slot) = list.get_mut(index) {
+            *slot = value;
+        }
+    }
+}
+
 fn as_map(v: &Value) -> Option<Rc<RefCell<DartMap>>> {
     match v {
         Value::Map(m) => Some(m.clone()),
@@ -216,6 +232,40 @@ pub(crate) fn register_bridge(ctx: &mut d4rt_rs::Context, bridge_state: StateRef
     BridgeClasses { msource }
 }
 
+pub(crate) const MSOURCE_KEYS: [&str; 11] = [
+    "id",
+    "name",
+    "baseUrl",
+    "lang",
+    "isFullData",
+    "hasCloudflare",
+    "dateFormat",
+    "dateFormatLocale",
+    "apiUrl",
+    "additionalParams",
+    "notes",
+];
+
+fn add_map_accessors(bc: &mut BridgedClassDef, keys: &[&str], with_setters: bool) {
+    for key in keys {
+        let getter_k = key.to_string();
+        bc.getters.insert(
+            key.to_string(),
+            helpers::getter(move |_v, target| Ok(map_get(&target, &getter_k))),
+        );
+        if with_setters {
+            let setter_k = key.to_string();
+            bc.setters.insert(
+                key.to_string(),
+                helpers::setter(move |_v, target, value| {
+                    map_set(&target, &setter_k, value);
+                    Ok(())
+                }),
+            );
+        }
+    }
+}
+
 /// Registers a bridged class whose instances are plain maps: the constructor
 /// copies the named arguments into the map, and every key gets a getter (and,
 /// optionally, a setter). Used by `MSource`, `MManga`, `MChapter` and the
@@ -235,23 +285,7 @@ fn register_named_class(name: &str, keys: &[&str], with_setters: bool) -> Arc<Br
             Ok(wrap(&class_ref(&ctor_name), n))
         }),
     );
-    for key in keys {
-        let getter_k = key.to_string();
-        bc.getters.insert(
-            key.to_string(),
-            helpers::getter(move |_v, target| Ok(map_get(&target, &getter_k))),
-        );
-        if with_setters {
-            let setter_k = key.to_string();
-            bc.setters.insert(
-                key.to_string(),
-                helpers::setter(move |_v, target, value| {
-                    map_set(&target, &setter_k, value);
-                    Ok(())
-                }),
-            );
-        }
-    }
+    add_map_accessors(&mut bc, keys, with_setters);
     Arc::new(bc)
 }
 
@@ -261,23 +295,7 @@ fn register_msource(
     classes: &mut HashMap<String, Arc<BridgedClassDef>>,
     all: &mut Vec<Arc<BridgedClassDef>>,
 ) -> Arc<BridgedClassDef> {
-    let msource = register_named_class(
-        "MSource",
-        &[
-            "id",
-            "name",
-            "baseUrl",
-            "lang",
-            "isFullData",
-            "hasCloudflare",
-            "dateFormat",
-            "dateFormatLocale",
-            "apiUrl",
-            "additionalParams",
-            "notes",
-        ],
-        false,
-    );
+    let msource = register_named_class("MSource", &MSOURCE_KEYS, false);
     classes.insert("MSource".to_string(), msource.clone());
     all.push(msource.clone());
     msource
@@ -385,23 +403,23 @@ fn register_mpages(
     );
     mpages.getters.insert(
         "list".into(),
-        helpers::getter(|_v, target| Ok(map_get(&target, "list"))),
+        helpers::getter(|_v, target| Ok(list_get(&target, 0))),
     );
     mpages.getters.insert(
         "hasNextPage".into(),
-        helpers::getter(|_v, target| Ok(map_get(&target, "hasNextPage"))),
+        helpers::getter(|_v, target| Ok(list_get(&target, 1))),
     );
     mpages.setters.insert(
         "list".into(),
         helpers::setter(|_v, target, value| {
-            map_set(&target, "list", value);
+            list_set(&target, 0, value);
             Ok(())
         }),
     );
     mpages.setters.insert(
         "hasNextPage".into(),
         helpers::setter(|_v, target, value| {
-            map_set(&target, "hasNextPage", value);
+            list_set(&target, 1, value);
             Ok(())
         }),
     );
@@ -485,32 +503,22 @@ fn register_filter_classes(
                 Ok(wrap(&class_ref(&ctor_name), out))
             }),
         );
-        for key in [
-            "type",
-            "name",
-            "state",
-            "values",
-            "value",
-            "typeName",
-            "key",
-            "options",
-            "index",
-            "ascending",
-        ] {
-            let getter_k = key.to_string();
-            let setter_k = key.to_string();
-            bc.getters.insert(
-                key.to_string(),
-                helpers::getter(move |_v, target| Ok(map_get(&target, &getter_k))),
-            );
-            bc.setters.insert(
-                key.to_string(),
-                helpers::setter(move |_v, target, value| {
-                    map_set(&target, &setter_k, value);
-                    Ok(())
-                }),
-            );
-        }
+        add_map_accessors(
+            &mut bc,
+            &[
+                "type",
+                "name",
+                "state",
+                "values",
+                "value",
+                "typeName",
+                "key",
+                "options",
+                "index",
+                "ascending",
+            ],
+            true,
+        );
         let bc = Arc::new(bc);
         classes.insert(n.clone(), bc.clone());
         all.push(bc);
@@ -606,22 +614,20 @@ fn register_response_class(
         "".into(),
         helpers::ctor(|_v, _p, _n| Ok(wrap(&class_ref("Response"), nmap()))),
     );
-    for key in [
-        "statusCode",
-        "body",
-        "headers",
-        "isRedirect",
-        "reasonPhrase",
-        "contentLength",
-        "bodyBytes",
-        "persistentConnection",
-    ] {
-        let k = key.to_string();
-        response_class.getters.insert(
-            key.to_string(),
-            helpers::getter(move |_v, target| Ok(map_get(&target, &k))),
-        );
-    }
+    add_map_accessors(
+        &mut response_class,
+        &[
+            "statusCode",
+            "body",
+            "headers",
+            "isRedirect",
+            "reasonPhrase",
+            "contentLength",
+            "bodyBytes",
+            "persistentConnection",
+        ],
+        false,
+    );
     let response_class = Arc::new(response_class);
     classes.insert("Response".to_string(), response_class.clone());
     all.push(response_class);
@@ -694,6 +700,46 @@ fn wrap_filter_deep(v: Value) -> Value {
     }
 }
 
+fn with_document(
+    target: &Value,
+    f: impl for<'a> FnOnce(
+        &'a MangaYomiDom,
+        usize,
+        dom_query::NodeRef<'a>,
+    ) -> Result<Value, InterpError>,
+) -> Result<Value, InterpError> {
+    let st = state();
+    let st = st.borrow();
+    let doc_id = need(map_int(target, "doc"), "document id")? as usize;
+    let node = need(st.dom.node(doc_id, 0), "root node")?;
+    f(&st.dom, doc_id, node)
+}
+
+fn with_html_root(
+    target: &Value,
+    f: impl for<'a> FnOnce(dom_query::NodeRef<'a>) -> Result<Value, InterpError>,
+) -> Result<Value, InterpError> {
+    let st = state();
+    let st = st.borrow();
+    let doc_id = need(map_int(target, "doc"), "document id")? as usize;
+    let root = need(st.dom.html_root(doc_id), "document root element")?;
+    f(root)
+}
+
+fn with_element(
+    target: &Value,
+    f: impl for<'a> FnOnce(
+        &'a MangaYomiDom,
+        usize,
+        dom_query::NodeRef<'a>,
+    ) -> Result<Value, InterpError>,
+) -> Result<Value, InterpError> {
+    let st = state();
+    let st = st.borrow();
+    let (doc_id, _, node) = need(st.dom.node_of(target), "element")?;
+    f(&st.dom, doc_id, node)
+}
+
 fn register_document_class(
     classes: &mut HashMap<String, Arc<BridgedClassDef>>,
     all: &mut Vec<Arc<BridgedClassDef>>,
@@ -704,73 +750,55 @@ fn register_document_class(
     doc.getters.insert(
         "body".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            let body = need(st.dom.select_first(node, "body"), "document body")?;
-            Ok(element_value(&st.dom, doc_id, body))
+            with_document(&target, |dom, doc_id, node| {
+                let body = need(dom.select_first(node, "body"), "document body")?;
+                Ok(element_value(dom, doc_id, body))
+            })
         }),
     );
     doc.getters.insert(
         "documentElement".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(element_value(&st.dom, doc_id, node.id))
+            with_document(&target, |dom, doc_id, node| {
+                Ok(element_value(dom, doc_id, node.id))
+            })
         }),
     );
     doc.getters.insert(
         "head".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            let head = need(st.dom.select_first(node, "head"), "document head")?;
-            Ok(element_value(&st.dom, doc_id, head))
+            with_document(&target, |dom, doc_id, node| {
+                let head = need(dom.select_first(node, "head"), "document head")?;
+                Ok(element_value(dom, doc_id, head))
+            })
         }),
     );
     doc.getters.insert(
         "outerHtml".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(Value::str(node.html().to_string()))
+            with_document(&target, |_, _, node| {
+                Ok(Value::str(node.html().to_string()))
+            })
         }),
     );
     doc.getters.insert(
         "text".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(Value::str(node.text().trim().to_string()))
+            with_document(&target, |_, _, node| {
+                Ok(Value::str(node.text().trim().to_string()))
+            })
         }),
     );
     doc.getters.insert(
         "children".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(element_list(
-                &st.dom,
-                doc_id,
-                node.children().into_iter().map(|c| c.id).collect(),
-            ))
+            with_document(&target, |dom, doc_id, node| {
+                Ok(element_list(
+                    dom,
+                    doc_id,
+                    node.children().into_iter().map(|c| c.id).collect(),
+                ))
+            })
         }),
     );
     doc.getters
@@ -781,27 +809,21 @@ fn register_document_class(
         "select".into(),
         helpers::method(|_v, target, positional, _named| {
             let sel = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            let ids = st.dom.select(node, &sel);
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_document(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &sel);
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     doc.methods.insert(
         "selectFirst".into(),
         helpers::method(|_v, target, positional, _named| {
             let sel = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(match st.dom.select_first(node, &sel) {
-                Some(id) => element_value(&st.dom, doc_id, id),
-                None => Value::Null,
+            with_document(&target, |dom, doc_id, node| {
+                Ok(match dom.select_first(node, &sel) {
+                    Some(id) => element_value(dom, doc_id, id),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -809,40 +831,31 @@ fn register_document_class(
         "getElementsByClassName".into(),
         helpers::method(|_v, target, positional, _named| {
             let class = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            let ids = st.dom.select(node, &format!(".{}", class));
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_document(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &format!(".{}", class));
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     doc.methods.insert(
         "getElementsByTagName".into(),
         helpers::method(|_v, target, positional, _named| {
             let tag = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            let ids = st.dom.select(node, &tag);
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_document(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &tag);
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     doc.methods.insert(
         "getElementById".into(),
         helpers::method(|_v, target, positional, _named| {
             let id = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.root(doc_id), "document root")?;
-            let node = need(st.dom.node(doc_id, root), "root node")?;
-            Ok(match st.dom.select_first(node, &format!("#{}", id)) {
-                Some(id) => element_value(&st.dom, doc_id, id),
-                None => Value::Null,
+            with_document(&target, |dom, doc_id, node| {
+                Ok(match dom.select_first(node, &format!("#{}", id)) {
+                    Some(id) => element_value(dom, doc_id, id),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -858,24 +871,20 @@ fn register_document_class(
         "xpath".into(),
         helpers::method(|_v, target, positional, _named| {
             let expr = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.html_root(doc_id), "document root element")?;
-            Ok(value_list(xpath_values(root, &expr, false)))
+            with_html_root(&target, |root| {
+                Ok(value_list(xpath_values(root, &expr, false)))
+            })
         }),
     );
     doc.methods.insert(
         "xpathFirst".into(),
         helpers::method(|_v, target, positional, _named| {
             let expr = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let doc_id = need(map_int(&target, "doc"), "document id")? as usize;
-            let root = need(st.dom.html_root(doc_id), "document root element")?;
-            Ok(match xpath_first_value(root, &expr) {
-                Some(v) => Value::str(v),
-                None => Value::Null,
+            with_html_root(&target, |root| {
+                Ok(match xpath_first_value(root, &expr) {
+                    Some(v) => Value::str(v),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -896,48 +905,43 @@ fn register_element_class(
     el.getters.insert(
         "outerHtml".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(node.html().to_string()))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(node.html().to_string()))
+            })
         }),
     );
     el.getters.insert(
         "innerHtml".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(node.inner_html().to_string()))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(node.inner_html().to_string()))
+            })
         }),
     );
     el.getters.insert(
         "text".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(node.text().trim().to_string()))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(node.text().trim().to_string()))
+            })
         }),
     );
     el.getters.insert(
         "className".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(
-                node.attr("class").unwrap_or_default().to_string(),
-            ))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(
+                    node.attr("class").unwrap_or_default().to_string(),
+                ))
+            })
         }),
     );
     el.getters.insert(
         "localName".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(node.node_name().unwrap_or_default().to_string()))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(node.node_name().unwrap_or_default().to_string()))
+            })
         }),
     );
     el.getters.insert(
@@ -963,60 +967,55 @@ fn register_element_class(
     el.getters.insert(
         "getImg".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            let outer = node.html().to_string();
-            let v = super::html::attr_regex(&outer, "img").unwrap_or_default();
-            Ok(Value::str(v))
+            with_element(&target, |_, _, node| {
+                let outer = node.html().to_string();
+                let v = super::html::attr_regex(&outer, "img").unwrap_or_default();
+                Ok(Value::str(v))
+            })
         }),
     );
     el.getters.insert(
         "children".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(element_list(
-                &st.dom,
-                doc_id,
-                node.children().into_iter().map(|c| c.id).collect(),
-            ))
+            with_element(&target, |dom, doc_id, node| {
+                Ok(element_list(
+                    dom,
+                    doc_id,
+                    node.children().into_iter().map(|c| c.id).collect(),
+                ))
+            })
         }),
     );
     el.getters.insert(
         "parent".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(match node.parent() {
-                Some(p) => element_value(&st.dom, doc_id, p.id),
-                None => Value::Null,
+            with_element(&target, |dom, doc_id, node| {
+                Ok(match node.parent() {
+                    Some(p) => element_value(dom, doc_id, p.id),
+                    None => Value::Null,
+                })
             })
         }),
     );
     el.getters.insert(
         "nextElementSibling".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(match node.next_element_sibling() {
-                Some(n) => element_value(&st.dom, doc_id, n.id),
-                None => Value::Null,
+            with_element(&target, |dom, doc_id, node| {
+                Ok(match node.next_element_sibling() {
+                    Some(n) => element_value(dom, doc_id, n.id),
+                    None => Value::Null,
+                })
             })
         }),
     );
     el.getters.insert(
         "previousElementSibling".into(),
         helpers::getter(|_v, target| {
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(match node.prev_element_sibling() {
-                Some(n) => element_value(&st.dom, doc_id, n.id),
-                None => Value::Null,
+            with_element(&target, |dom, doc_id, node| {
+                Ok(match node.prev_element_sibling() {
+                    Some(n) => element_value(dom, doc_id, n.id),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -1038,33 +1037,30 @@ fn register_element_class(
     el.methods.insert(
         "text".into(),
         helpers::method(|_v, target, _p, _n| {
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::str(node.text().trim().to_string()))
+            with_element(&target, |_, _, node| {
+                Ok(Value::str(node.text().trim().to_string()))
+            })
         }),
     );
     el.methods.insert(
         "select".into(),
         helpers::method(|_v, target, positional, _named| {
             let sel = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            let ids = st.dom.select(node, &sel);
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_element(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &sel);
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     el.methods.insert(
         "selectFirst".into(),
         helpers::method(|_v, target, positional, _named| {
             let sel = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(match st.dom.select_first(node, &sel) {
-                Some(id) => element_value(&st.dom, doc_id, id),
-                None => Value::Null,
+            with_element(&target, |dom, doc_id, node| {
+                Ok(match dom.select_first(node, &sel) {
+                    Some(id) => element_value(dom, doc_id, id),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -1072,44 +1068,40 @@ fn register_element_class(
         "getElementsByClassName".into(),
         helpers::method(|_v, target, positional, _named| {
             let class = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            let ids = st.dom.select(node, &format!(".{}", class));
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_element(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &format!(".{}", class));
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     el.methods.insert(
         "getElementsByTagName".into(),
         helpers::method(|_v, target, positional, _named| {
             let tag = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (doc_id, _, node) = need(st.dom.node_of(&target), "element")?;
-            let ids = st.dom.select(node, &tag);
-            Ok(element_list(&st.dom, doc_id, ids))
+            with_element(&target, |dom, doc_id, node| {
+                let ids = dom.select(node, &tag);
+                Ok(element_list(dom, doc_id, ids))
+            })
         }),
     );
     el.methods.insert(
         "xpath".into(),
         helpers::method(|_v, target, positional, _named| {
             let expr = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(value_list(xpath_values(node, &expr, false)))
+            with_element(&target, |_, _, node| {
+                Ok(value_list(xpath_values(node, &expr, false)))
+            })
         }),
     );
     el.methods.insert(
         "xpathFirst".into(),
         helpers::method(|_v, target, positional, _named| {
             let expr = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(match xpath_first_value(node, &expr) {
-                Some(v) => Value::str(v),
-                None => Value::Null,
+            with_element(&target, |_, _, node| {
+                Ok(match xpath_first_value(node, &expr) {
+                    Some(v) => Value::str(v),
+                    None => Value::Null,
+                })
             })
         }),
     );
@@ -1117,10 +1109,7 @@ fn register_element_class(
         "hasAttr".into(),
         helpers::method(|_v, target, positional, _named| {
             let name = arg_str(&positional, 0)?;
-            let st = state();
-            let st = st.borrow();
-            let (_, _, node) = need(st.dom.node_of(&target), "element")?;
-            Ok(Value::Bool(node.has_attr(&name)))
+            with_element(&target, |_, _, node| Ok(Value::Bool(node.has_attr(&name))))
         }),
     );
 

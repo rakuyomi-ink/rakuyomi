@@ -1,15 +1,8 @@
-// Globals injected by the Rust side (backend/shared/src/source/mangayomi/js/mod.rs)
-// before the polyfill is evaluated, plus the synchronous host function.
-//
-// The polyfill is evaluated once per extension worker inside the embedded JS
-// engine (quickjs via rquickjs), in global scope.
 
 declare const sendMessage: (name: string, argsJson: string) => string;
 
 declare const RAKUYOMI_SOURCE: MSource;
 
-/// The `MSource` object the `MProvider.source` getter returns (the Rust side
-/// serialises the stored `index.json` entry, mirroring `MSource.toJson()`).
 interface MSource {
     id?: unknown;
     name?: string;
@@ -25,9 +18,6 @@ interface MSource {
     [key: string]: unknown;
 }
 
-/// The polyfill classes as ambient globals, so extension bundles (e.g. the
-/// offline test fixture) type-check against the same surface the runtime
-/// attaches to `globalThis` at evaluation time.
 interface ResponseBody {
     body?: string;
     headers?: Record<string, string>;

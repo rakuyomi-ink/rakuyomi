@@ -263,19 +263,8 @@ fn extract_update(zip_path: &Path, plugin_dir: &Path) -> anyhow::Result<()> {
     let temp_dir = extract_zip_to_temp(zip_path, parent_dir)?;
 
     // 2. Backup existing plugin directory
-    // Note: We proceed even if backup fails, but log the error.
-    // The rollback logic handles cases where the backup might not exist.
-    let backup_dir = match backup_existing_plugin(plugin_dir) {
-        Ok(dir) => dir,
-        Err(e) => {
-            warn!(
-                "Failed to create backup, proceeding with update anyway: {}",
-                e
-            );
-            // Use the expected backup path for potential rollback/cleanup, even if creation failed
-            plugin_dir.with_extension("koplugin.bak")
-        }
-    };
+    let backup_dir = backup_existing_plugin(plugin_dir)
+        .context("Could not back up the installed plugin; aborting update")?;
 
     // 3. Attempt to install the new files
     let install_result = perform_installation(temp_dir.path(), plugin_dir);
@@ -416,8 +405,14 @@ fn cleanup_backup(backup_dir: &Path) {
 /// Rolls back a failed update attempt.
 fn rollback_update(plugin_dir: &Path, backup_dir: &Path) {
     info!("Attempting to rollback update...");
+    if !backup_dir.exists() {
+        warn!(
+            "Rollback skipped: Backup directory {} not found.",
+            backup_dir.display()
+        );
+        return;
+    }
 
-    // Rollback Step 1: Remove partially installed directory (if it exists)
     if plugin_dir.exists() {
         if let Err(remove_err) = fs::remove_dir_all(plugin_dir) {
             error!(
@@ -425,29 +420,20 @@ fn rollback_update(plugin_dir: &Path, backup_dir: &Path) {
                 plugin_dir.display(),
                 remove_err
             );
-            // Log error but proceed to restore backup if possible
         }
     }
 
-    // Rollback Step 2: Restore backup (if it exists)
-    if backup_dir.exists() {
-        if let Err(restore_err) = fs::rename(backup_dir, plugin_dir) {
-            error!(
-                "Rollback failed: Could not restore backup from {} to {}: {}",
-                backup_dir.display(),
-                plugin_dir.display(),
-                restore_err
-            );
-        } else {
-            info!(
-                "Rollback successful: Restored backup to {}",
-                plugin_dir.display()
-            );
-        }
+    if let Err(restore_err) = fs::rename(backup_dir, plugin_dir) {
+        error!(
+            "Rollback failed: Could not restore backup from {} to {}: {}",
+            backup_dir.display(),
+            plugin_dir.display(),
+            restore_err
+        );
     } else {
-        warn!(
-            "Rollback step skipped: Backup directory {} not found.",
-            backup_dir.display()
+        info!(
+            "Rollback successful: Restored backup to {}",
+            plugin_dir.display()
         );
     }
 }

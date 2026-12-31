@@ -8,22 +8,17 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use axum::extract::FromRef;
+use serde::Serialize;
 
 use crate::job::State as JobState;
 
 /// A shared log of startup warnings/errors to be displayed to the user via Lua.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct StartupLog {
     inner: Arc<Mutex<Vec<String>>>,
 }
 
 impl StartupLog {
-    pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
     pub async fn push(&self, msg: String) {
         self.inner.lock().await.push(msg);
     }
@@ -33,7 +28,42 @@ impl StartupLog {
     }
 }
 
-impl Default for StartupLog {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourcesLoadingState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone)]
+pub struct SourcesLoading {
+    inner: Arc<std::sync::Mutex<SourcesLoadingState>>,
+}
+
+impl SourcesLoading {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(SourcesLoadingState::Loading)),
+        }
+    }
+
+    pub fn get(&self) -> SourcesLoadingState {
+        *self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn set(&self, state: SourcesLoadingState) {
+        *self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+}
+
+impl Default for SourcesLoading {
     fn default() -> Self {
         Self::new()
     }
@@ -50,6 +80,7 @@ pub struct State {
     pub cancel_token_store: Arc<Mutex<HashMap<usize, CancellationToken>>>,
     pub download_semaphore: Arc<Semaphore>,
     pub startup_log: StartupLog,
+    pub sources_loading: SourcesLoading,
 }
 
 impl FromRef<State> for JobState {

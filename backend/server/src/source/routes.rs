@@ -31,11 +31,7 @@ pub fn routes() -> Router<State> {
         )
         .route(
             "/installed-sources/{source_id}/stored-settings",
-            get(get_source_stored_settings),
-        )
-        .route(
-            "/installed-sources/{source_id}/stored-settings",
-            post(set_source_stored_settings),
+            get(get_source_stored_settings).post(set_source_stored_settings),
         )
         .route("/installed-sources/usage", get(get_all_source_usage))
 }
@@ -61,7 +57,6 @@ struct InstallSourceParams {
 #[derive(Deserialize)]
 struct InstallSourceRequest {
     source_of_source: String,
-    #[serde(default)]
     languages: Option<Vec<String>>,
 }
 
@@ -123,8 +118,7 @@ async fn get_source_setting_definitions(
         Ok::<_, anyhow::Error>(usecases::get_source_setting_definitions(&source))
     })
     .await
-    .map_err(|e| AppError::Other(anyhow::anyhow!("settings probe task failed: {e}")))?
-    .map_err(AppError::Other)?;
+    .map_err(|e| AppError::Other(anyhow::anyhow!("settings probe task failed: {e}")))??;
 
     Ok(Json(definitions))
 }

@@ -1,7 +1,7 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::tls::client_builder;
+use crate::{model::TrackingService, tls::client_builder};
 
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -70,14 +70,14 @@ pub enum OAuthService {
     Mangabaka,
 }
 
-impl std::fmt::Display for OAuthService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OAuthService::Anilist => write!(f, "anilist"),
-            OAuthService::MyAnimeList => write!(f, "myanimelist"),
-            OAuthService::Shikimori => write!(f, "shikimori"),
-            OAuthService::Bangumi => write!(f, "bangumi"),
-            OAuthService::Mangabaka => write!(f, "mangabaka"),
+impl From<OAuthService> for TrackingService {
+    fn from(service: OAuthService) -> Self {
+        match service {
+            OAuthService::Anilist => Self::Anilist,
+            OAuthService::MyAnimeList => Self::MyAnimeList,
+            OAuthService::Shikimori => Self::Shikimori,
+            OAuthService::Bangumi => Self::Bangumi,
+            OAuthService::Mangabaka => Self::Mangabaka,
         }
     }
 }
@@ -95,14 +95,6 @@ struct CreateSessionRequest {
 pub struct CreateSessionResponse {
     pub session_id: String,
     pub bridge_path: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionStatus {
-    Pending,
-    Completed,
-    Error,
 }
 
 #[derive(Debug, Deserialize)]

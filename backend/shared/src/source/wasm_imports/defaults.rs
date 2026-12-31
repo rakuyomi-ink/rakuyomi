@@ -27,19 +27,17 @@ fn get(mut caller: Caller<'_, WasmStore>, key: Option<String>) -> Result<i32> {
             anyhow::bail!("invalid key {}", key)
         };
 
-        let pointer = wasm_store.store_std_value(Parc::from(Value::from(value)), None);
+        let pointer = wasm_store.store_std_value(Parc::from(Value::from(value)));
 
         return Ok(pointer as i32);
     }
 
     #[cfg(feature = "all")]
     {
-        // FIXME actually implement a defaults system
         if key == "languages" {
-            return Ok(wasm_store.store_std_value(
-                Value::from(wasm_store.settings.languages.clone()).into(),
-                None,
-            ) as i32);
+            return Ok(wasm_store
+                .store_std_value(Value::from(wasm_store.settings.languages.clone()).into())
+                as i32);
         }
 
         let value = wasm_store
@@ -47,13 +45,12 @@ fn get(mut caller: Caller<'_, WasmStore>, key: Option<String>) -> Result<i32> {
             .get(&key)
             .context("key not found in source settings")?;
 
-        Ok(wasm_store.store_std_value(Parc::from(Value::from(value)), None) as i32)
+        Ok(wasm_store.store_std_value(Parc::from(Value::from(value))) as i32)
     }
 }
 
 #[aidoku_wasm_function]
 fn set(_caller: Caller<'_, WasmStore>, key: Option<String>, value: i32) -> Result<()> {
-    let key = key.context("key is required for set")?;
-    println!("defaults.set: {key:?} -> {value}");
+    let _ = (key.context("key is required for set")?, value);
     Ok(())
 }

@@ -11,53 +11,41 @@ use wasmi::{Caller, Linker};
 
 use crate::source::{
     next_reader::read_next,
-    wasm_store::{Value, WasmStore},
+    wasm_store::{Canvas, ImageData, Value, WasmStore},
 };
 use wasm_macros::{aidoku_wasm_function, register_wasm_function};
 
 pub fn register_canvas_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
-    // Context
-    register_wasm_function!(linker, "canvas", "new_context", new_context)?; // check
-    register_wasm_function!(linker, "canvas", "set_transform", set_transform)?; // check
+    register_wasm_function!(linker, "canvas", "new_context", new_context)?;
+    register_wasm_function!(linker, "canvas", "set_transform", set_transform)?;
 
-    // Drawing
-    register_wasm_function!(linker, "canvas", "draw_image", draw_image)?; // check
-    register_wasm_function!(linker, "canvas", "copy_image", copy_image)?; // check
-    register_wasm_function!(linker, "canvas", "fill", fill)?; // check
-    register_wasm_function!(linker, "canvas", "stroke", stroke)?; // check
-    register_wasm_function!(linker, "canvas", "draw_text", draw_text)?; // check
+    register_wasm_function!(linker, "canvas", "draw_image", draw_image)?;
+    register_wasm_function!(linker, "canvas", "copy_image", copy_image)?;
+    register_wasm_function!(linker, "canvas", "fill", fill)?;
+    register_wasm_function!(linker, "canvas", "stroke", stroke)?;
+    register_wasm_function!(linker, "canvas", "draw_text", draw_text)?;
 
-    // Font
-    register_wasm_function!(linker, "canvas", "new_font", new_font)?; // check
-    register_wasm_function!(linker, "canvas", "system_font", system_font)?; // check
-    register_wasm_function!(linker, "canvas", "load_font", load_font)?; // check
+    register_wasm_function!(linker, "canvas", "new_font", new_font)?;
+    register_wasm_function!(linker, "canvas", "system_font", system_font)?;
+    register_wasm_function!(linker, "canvas", "load_font", load_font)?;
 
-    // Image
-    register_wasm_function!(linker, "canvas", "new_image", new_image)?; // check
-    register_wasm_function!(linker, "canvas", "get_image", get_image)?; // check
-    register_wasm_function!(linker, "canvas", "get_image_data", get_image_data)?; // check
-    register_wasm_function!(linker, "canvas", "get_image_width", get_image_width)?; // check
-    register_wasm_function!(linker, "canvas", "get_image_height", get_image_height)?; // check
+    register_wasm_function!(linker, "canvas", "new_image", new_image)?;
+    register_wasm_function!(linker, "canvas", "get_image", get_image)?;
+    register_wasm_function!(linker, "canvas", "get_image_data", get_image_data)?;
+    register_wasm_function!(linker, "canvas", "get_image_width", get_image_width)?;
+    register_wasm_function!(linker, "canvas", "get_image_height", get_image_height)?;
 
     Ok(())
 }
-
-// ----------------- Implementation -----------------
 
 enum ResultContext {
     Success,
     InvalidContext,
     InvalidImagePointer,
-    #[allow(dead_code)]
-    InvalidImage,
-    // InvalidSrcRec,
-    // InvalidResult,
-    // InvalidBounds,
     InvalidPath,
     InvalidStyle,
     InvalidString,
     InvalidFont,
-    #[allow(dead_code)]
     InvalidData,
     FontLoadFailed,
 }
@@ -67,10 +55,6 @@ impl From<ResultContext> for i32 {
             ResultContext::Success => 0,
             ResultContext::InvalidContext => -1,
             ResultContext::InvalidImagePointer => -2,
-            ResultContext::InvalidImage => -3,
-            // Result::InvalidSrcRec => -4,
-            // Result::InvalidResult => -5,
-            // Result::InvalidBounds => -6,
             ResultContext::InvalidPath => -7,
             ResultContext::InvalidStyle => -8,
             ResultContext::InvalidString => -9,
@@ -125,29 +109,35 @@ fn draw_image(
     height: f32,
 ) -> Result<i32> {
     let store = caller.data_mut();
-    let rq_img = {
-        let Some(image) = store.get_image(img_id as usize) else {
-            return Ok(ResultContext::InvalidImagePointer.into());
-        };
-
-        raqote::Image {
-            width: image.width,
-            height: image.height,
-            data: &image.data.clone(),
-        }
-    };
-    let Some(canvas) = &mut store.get_mut_canvas(ctx_id as usize) else {
+    if store.get_image(img_id as usize).is_none() {
+        return Ok(ResultContext::InvalidImagePointer.into());
+    }
+    let Some((canvas, image)) = store.get_mut_canvas_with_image(ctx_id as usize, img_id as usize)
+    else {
         return Ok(ResultContext::InvalidContext.into());
     };
 
-    {
-        // NOTE: draw_image_with_size_at expects f32 and a Transform
-        canvas
-            .0
-            .draw_image_with_size_at(width, height, x, y, &rq_img, &raqote::DrawOptions::new());
-    }
+    draw_image_into(canvas, image, x, y, width, height);
 
     Ok(ResultContext::Success.into())
+}
+
+fn draw_image_into(
+    canvas: &mut Canvas,
+    image: &ImageData,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let rq_img = raqote::Image {
+        width: image.width,
+        height: image.height,
+        data: &image.data,
+    };
+    canvas
+        .0
+        .draw_image_with_size_at(width, height, x, y, &rq_img, &raqote::DrawOptions::new());
 }
 
 #[aidoku_wasm_function]
@@ -165,49 +155,70 @@ fn copy_image(
     dst_height: f32,
 ) -> Result<i32> {
     let store = caller.data_mut();
-    let rq_img = {
-        let Some(image) = store.get_image(img_id as usize) else {
-            return Ok(ResultContext::InvalidImagePointer.into());
-        };
-
-        raqote::Image {
-            width: image.width,
-            height: image.height,
-            data: &image.data.clone(),
-        }
-    };
-    let Some(canvas) = &mut store.get_mut_canvas(ctx_id as usize) else {
+    if store.get_image(img_id as usize).is_none() {
+        return Ok(ResultContext::InvalidImagePointer.into());
+    }
+    let Some((canvas, image)) = store.get_mut_canvas_with_image(ctx_id as usize, img_id as usize)
+    else {
         return Ok(ResultContext::InvalidContext.into());
     };
 
-    {
-        let scale_x = dst_width / src_width;
-        let scale_y = dst_height / src_height;
-
-        let mut clip_path = raqote::PathBuilder::new();
-        clip_path.rect(dst_x, dst_y, dst_width, dst_height);
-        let clip_path = clip_path.finish();
-
-        // Push clip
-        canvas.0.push_clip(&clip_path);
-
-        //      その後に拡大縮小して、最後に描画先位置へ移動。
-        let transform = raqote::Transform::translation(-src_x, -src_y)
-            .then_scale(scale_x, scale_y)
-            .then_translate(Vector::new(dst_x, dst_y));
-
-        canvas.0.set_transform(&transform);
-
-        canvas
-            .0
-            .draw_image_at(0.0, 0.0, &rq_img, &raqote::DrawOptions::new());
-
-        // Reset
-        canvas.0.set_transform(&raqote::Transform::default());
-        canvas.0.pop_clip();
-    }
+    copy_image_region(
+        canvas,
+        image,
+        ImageRect {
+            x: src_x,
+            y: src_y,
+            width: src_width,
+            height: src_height,
+        },
+        ImageRect {
+            x: dst_x,
+            y: dst_y,
+            width: dst_width,
+            height: dst_height,
+        },
+    );
 
     Ok(ResultContext::Success.into())
+}
+
+#[derive(Clone, Copy)]
+struct ImageRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+fn copy_image_region(canvas: &mut Canvas, image: &ImageData, src: ImageRect, dst: ImageRect) {
+    let rq_img = raqote::Image {
+        width: image.width,
+        height: image.height,
+        data: &image.data,
+    };
+
+    let scale_x = dst.width / src.width;
+    let scale_y = dst.height / src.height;
+
+    let mut clip_path = raqote::PathBuilder::new();
+    clip_path.rect(dst.x, dst.y, dst.width, dst.height);
+    let clip_path = clip_path.finish();
+
+    canvas.0.push_clip(&clip_path);
+
+    let transform = raqote::Transform::translation(-src.x, -src.y)
+        .then_scale(scale_x, scale_y)
+        .then_translate(Vector::new(dst.x, dst.y));
+
+    canvas.0.set_transform(&transform);
+
+    canvas
+        .0
+        .draw_image_at(0.0, 0.0, &rq_img, &raqote::DrawOptions::new());
+
+    canvas.0.set_transform(&raqote::Transform::default());
+    canvas.0.pop_clip();
 }
 
 fn path_to_raqote_path(path: aidoku::canvas::Path) -> raqote::Path {
@@ -378,7 +389,6 @@ fn draw_text(
     Ok(ResultContext::Success.into())
 }
 
-// ----------------- Font -----------------
 #[aidoku_wasm_function]
 fn new_font(mut caller: Caller<'_, WasmStore>, name: Option<String>) -> Result<i32> {
     let store = caller.data_mut();
@@ -422,9 +432,7 @@ fn load_font(mut caller: Caller<'_, WasmStore>, url: Option<String>) -> Result<i
     };
 
     let bytes = match executor::block_on(async {
-        let client = crate::tls::client_builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
+        let client = crate::tls::shared_client(std::time::Duration::from_secs(30), None, None)?;
         let response = client.get(&url).send().await?.error_for_status()?;
         let bytes = response.bytes().await?.to_vec();
         Ok::<Vec<u8>, reqwest::Error>(bytes)
@@ -437,7 +445,6 @@ fn load_font(mut caller: Caller<'_, WasmStore>, url: Option<String>) -> Result<i
     Ok(store.set_font_online(&bytes) as i32)
 }
 
-// ----------------- Image -----------------
 #[aidoku_wasm_function]
 fn new_image(mut caller: Caller<'_, WasmStore>, bytes: Option<Vec<u8>>) -> Result<i32> {
     let store = caller.data_mut();
@@ -480,14 +487,10 @@ fn get_image_data(mut caller: Caller<'_, WasmStore>, img_id: i32) -> Result<i32>
     let height = image.height as u32;
 
     let png_data = if width == 0 && height == 0 {
-        // When raw bytes were stored as u32s (e.g. encrypted images), the
-        // chunks(4) packing may have padded the last chunk with zeros.
-        // Truncate to the original byte length to strip that padding.
         let mut raw: Vec<u8> = image.data.iter().flat_map(|&b| b.to_le_bytes()).collect();
         raw.truncate(image.raw_byte_len);
         raw
     } else {
-        // ARGB(u32) → RGBA(u8[4]) に変換する（PNG は alpha 対応）
         let mut rgba_pixels: Vec<u8> = Vec::with_capacity((width * height * 4) as usize);
 
         for px in &image.data {
@@ -509,7 +512,7 @@ fn get_image_data(mut caller: Caller<'_, WasmStore>, img_id: i32) -> Result<i32>
         png_data
     };
 
-    Ok(store.store_std_value(Value::Vec(png_data).into(), None) as i32)
+    Ok(store.store_std_value(Value::Vec(png_data).into()) as i32)
 }
 #[aidoku_wasm_function]
 fn get_image_width(mut caller: Caller<'_, WasmStore>, img_id: i32) -> Result<f32> {
@@ -529,4 +532,41 @@ fn get_image_height(mut caller: Caller<'_, WasmStore>, img_id: i32) -> Result<f3
     };
 
     Ok(image.height as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draw_and_copy_image_render_without_cloning_pixels() {
+        let mut canvas = Canvas(raqote::DrawTarget::new(2, 2));
+        let image = ImageData {
+            data: vec![0xffff0000],
+            width: 1,
+            height: 1,
+            raw_byte_len: 4,
+        };
+
+        draw_image_into(&mut canvas, &image, 0.0, 0.0, 1.0, 1.0);
+        copy_image_region(
+            &mut canvas,
+            &image,
+            ImageRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            ImageRect {
+                x: 1.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+        );
+
+        let data = canvas.0.get_data();
+        assert_eq!(&data[..2], &[0xffff0000, 0xffff0000]);
+    }
 }

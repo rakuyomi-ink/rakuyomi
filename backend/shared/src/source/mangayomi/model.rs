@@ -8,6 +8,7 @@ use url::Url;
 use crate::source::model::{
     Chapter, Manga, MangaContentRating, MangaViewer, Page, PublishingStatus,
 };
+use crate::util::json_string_array;
 /// The fields of an `index.json` entry (mangayomi-extensions) the source
 /// needs beyond the raw metadata, which is passed to the runtime to build
 /// the `MSource` instance.
@@ -31,33 +32,25 @@ pub struct ExtensionMeta {
 
 impl ExtensionMeta {
     pub fn from_value(value: &Value) -> Self {
-        let str_field = |key: &str| -> String {
-            match value.get(key) {
-                Some(Value::String(s)) => s.clone(),
-                _ => String::new(),
-            }
-        };
         Self {
             id: match value.get("id") {
                 Some(Value::Number(n)) => n.to_string(),
-                _ => str_field("id"),
+                _ => str_field(value, "id"),
             },
-            name: str_field("name"),
-            lang: str_field("lang"),
-            base_url: str_field("baseUrl"),
-            version: str_field("version"),
-            source_code_url: match value.get("sourceCodeUrl") {
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                _ => None,
-            },
-            item_type: match value.get("itemType") {
-                Some(Value::Number(n)) => n.as_u64().map(|n| n as u8).unwrap_or(0),
-                _ => 0,
-            },
-            source_code_language: match value.get("sourceCodeLanguage") {
-                Some(Value::Number(n)) => n.as_u64().map(|n| n as u8).unwrap_or(0),
-                _ => 0,
-            },
+            name: str_field(value, "name"),
+            lang: str_field(value, "lang"),
+            base_url: str_field(value, "baseUrl"),
+            version: str_field(value, "version"),
+            source_code_url: value
+                .get("sourceCodeUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            item_type: value.get("itemType").and_then(Value::as_u64).unwrap_or(0) as u8,
+            source_code_language: value
+                .get("sourceCodeLanguage")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u8,
         }
     }
 }
@@ -87,8 +80,8 @@ fn resolve_url(base_url: &str, url: &str) -> Option<Url> {
     if url.is_empty() {
         return None;
     }
-    if Url::parse(url).is_ok() {
-        return Url::parse(url).ok();
+    if let Ok(url) = Url::parse(url) {
+        return Some(url);
     }
     let base = base_url.trim_end_matches('/');
     let path = url.trim_start_matches('/');
@@ -125,12 +118,7 @@ pub fn manga_from_value(source_id: &str, base_url: &str, value: &Value) -> Manga
         author: Some(author).filter(|s| !s.is_empty()),
         artist: Some(artist).filter(|s| !s.is_empty()),
         description: Some(str_field(value, "description")).filter(|s| !s.is_empty()),
-        tags: value.get("genre").and_then(Value::as_array).map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.to_string())
-                .collect()
-        }),
+        tags: json_string_array(value, "genre"),
         cover_url: resolve_url(base_url, &str_field(value, "imageUrl")),
         url,
         status,

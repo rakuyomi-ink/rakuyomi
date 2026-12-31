@@ -9,37 +9,15 @@
 //! cargo test -p shared --test mangayomi_js_live -- --ignored --nocapture
 //! ```
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
+use std::path::PathBuf;
+
+use common::mangayomi;
 use shared::{
-    model::SourceId,
-    settings::Settings,
-    source::{mangayomi::MangayomiSource, Source, SourceBackend},
-    source_collection::SourceCollection,
-    source_manager::SourceManager,
+    model::SourceId, source::mangayomi::MangayomiSource, source_collection::SourceCollection,
 };
 use tokio_util::sync::CancellationToken;
-
-fn mangayomi(source: &Source) -> &MangayomiSource {
-    match &source.backend {
-        SourceBackend::Mangayomi(mangayomi) => mangayomi.as_ref(),
-        _ => panic!("expected a MangaYomi source"),
-    }
-}
-
-fn temp_sources_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rakuyomi-mangayomi-js-live-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// Installs a vendored extension and returns a handle for invoking it.
 fn install(
@@ -49,12 +27,10 @@ fn install(
     base_url: &str,
     api_url: &str,
 ) -> &'static MangayomiSource {
-    let dir = temp_sources_dir(id);
+    let dir = common::temp_sources_dir("rakuyomi-mangayomi-js-live", id);
     // Leak the manager so the borrowed source stays alive for the whole test;
     // the runtime worker holds the code anyway.
-    let manager: &'static Arc<tokio::sync::Mutex<SourceManager>> = Box::leak(Box::new(Arc::new(
-        tokio::sync::Mutex::new(SourceManager::from_folder(dir, Settings::default()).unwrap()),
-    )));
+    let manager: &'static _ = Box::leak(Box::new(common::manager(&dir)));
     let source_id = SourceId::new(id.to_string());
     let metadata = format!(
         r#"{{"id": "{}", "name": "{}", "lang": "en", "baseUrl": "{}", "apiUrl": "{}", "iconUrl": "", "version": "1.0.0", "sourceCodeLanguage": 1, "typeSource": "single", "itemType": 0, "isManga": true}}"#,

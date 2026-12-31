@@ -16,6 +16,17 @@ use crate::source::{
     wasm_store::{ObjectValue, Value, ValueMap, ValueRef, WasmStore},
 };
 
+macro_rules! convert_i32_to_usize {
+    ($value:expr, $function:literal) => {
+        usize::try_from($value).context(concat!(
+            "failed to convert ",
+            stringify!($value),
+            " in ",
+            $function
+        ))?
+    };
+}
+
 enum ObjectType {
     Null = 0,
     Int = 1,
@@ -26,12 +37,14 @@ enum ObjectType {
     Object = 6,
     Date = 7,
     Node = 8,
-    #[allow(dead_code)]
-    Unknown = 9,
 }
 
 trait FieldAsValue {
     fn field_as_value(&self, field: &str) -> Option<Value>;
+}
+
+fn nullable<T>(value: Option<T>, wrap: impl FnOnce(T) -> Value) -> Option<Value> {
+    Some(value.map_or(Value::Null, wrap))
 }
 
 pub fn register_std_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
@@ -69,21 +82,17 @@ pub fn register_std_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
 
 #[aidoku_wasm_function]
 fn copy(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in copy")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "copy");
     let wasm_store = caller.data_mut();
     let value = wasm_store
         .get_std_value(descriptor)
         .context("failed to get value in copy")?;
-    Ok(wasm_store.store_std_value(value, None) as i32)
+    Ok(wasm_store.store_std_value(value) as i32)
 }
 
 #[aidoku_wasm_function]
 fn destroy(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in destroy")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "destroy");
     caller.data_mut().remove_std_value(descriptor);
     Ok(())
 }
@@ -135,7 +144,7 @@ fn create_date(caller: Caller<'_, WasmStore>, seconds_since_1970: F64) -> Result
 
 fn create_value(mut caller: Caller<'_, WasmStore>, value: Value) -> i32 {
     let wasm_store = caller.data_mut();
-    wasm_store.store_std_value(value.into(), None) as i32
+    wasm_store.store_std_value(value.into()) as i32
 }
 
 #[aidoku_wasm_function]
@@ -145,9 +154,7 @@ fn create_object(caller: Caller<'_, WasmStore>) -> Result<i32> {
 
 #[aidoku_wasm_function]
 fn type_of(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in type_of")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "type_of");
     let wasm_store = caller.data_mut();
     let value = wasm_store
         .get_std_value(descriptor)
@@ -175,9 +182,7 @@ fn type_of(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32
 
 #[aidoku_wasm_function]
 fn string_len(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in string_len")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "string_len");
     let wasm_store = caller.data_mut();
     let value = wasm_store
         .get_std_value(descriptor)
@@ -206,10 +211,7 @@ fn read_string(
 
         let memory = get_memory(&mut caller)?;
         if size <= string.len() {
-            // Bytes, not a str slice: `size` may fall inside a multi-byte
-            // character, where slicing a str panics.
-            let string_slice = &string.as_bytes()[..size];
-            write_bytes(&memory, &mut caller, string_slice, buffer)?;
+            write_bytes(&memory, &mut caller, &string.as_bytes()[..size], buffer)?;
         };
 
         Some(())
@@ -218,9 +220,7 @@ fn read_string(
 
 #[aidoku_wasm_function]
 fn read_int(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i64> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in read_int")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "read_int");
     let wasm_store = caller.data();
     let value: ValueRef = wasm_store
         .get_std_value(descriptor)
@@ -237,9 +237,7 @@ fn read_int(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i64> {
 
 #[aidoku_wasm_function]
 fn read_float(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<F64> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in read_float")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "read_float");
     let wasm_store = caller.data();
     let value = wasm_store
         .get_std_value(descriptor)
@@ -255,9 +253,7 @@ fn read_float(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<F64>
 
 #[aidoku_wasm_function]
 fn read_bool(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in read_bool")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "read_bool");
     let wasm_store = caller.data();
     let value = wasm_store
         .get_std_value(descriptor)
@@ -272,9 +268,7 @@ fn read_bool(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> 
 
 #[aidoku_wasm_function]
 fn read_date(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<F64> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in read_date")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "read_date");
     let wasm_store = caller.data();
     let value = wasm_store
         .get_std_value(descriptor)
@@ -288,26 +282,32 @@ fn read_date(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<F64> 
     Ok(result.into())
 }
 
-pub fn parse_flexible_datetime(
+pub fn parse_flexible_datetime<Tz: chrono::TimeZone + Copy>(
     string: &str,
     format_string: &str,
-    timezone: chrono_tz::Tz,
-) -> Result<chrono::DateTime<chrono_tz::Tz>> {
+    timezone: Tz,
+) -> Result<chrono::DateTime<chrono::FixedOffset>> {
+    if let Ok(dt) = DateTime::parse_from_str(string, format_string) {
+        return Ok(dt);
+    }
+
     // Try parse as full datetime first
     if let Ok(dt) = NaiveDateTime::parse_from_str(string, format_string) {
         return dt
             .and_local_timezone(timezone)
             .single()
-            .context("failed to apply timezone to parsed datetime");
+            .context("failed to apply timezone to parsed datetime")
+            .map(|dt| dt.fixed_offset());
     }
 
-    // Fallback – try parse only date and add 00:00:00
+    // Fallback - try parse only date and add 00:00:00
     if let Ok(date) = NaiveDate::parse_from_str(string, format_string) {
         let dt = NaiveDateTime::new(date, NaiveTime::from_hms_opt(0, 0, 0).unwrap());
         return dt
             .and_local_timezone(timezone)
             .single()
-            .context("failed to apply timezone to fallback date");
+            .context("failed to apply timezone to fallback date")
+            .map(|dt| dt.fixed_offset());
     }
 
     // If both failed
@@ -328,12 +328,8 @@ fn read_date_string(
     timezone_i32: i32,
     timezone_len_i32: i32,
 ) -> Result<F64> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in read_date_string")?;
-    let format: usize = format_i32
-        .try_into()
-        .context("failed to convert format_i32 in read_date_string")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "read_date_string");
+    let format: usize = convert_i32_to_usize!(format_i32, "read_date_string");
     let format_len: usize = format_len_i32
         .try_into()
         .ok()
@@ -377,10 +373,6 @@ fn read_date_string(
 
     let date_time = parse_flexible_datetime(string, &format_string, timezone)
         .context("failed to parse date string in read_date_string")?;
-    // chrono::NaiveDateTime::parse_from_str(string, &format_string)
-    //     .ok()
-    //     .and_then(|dt| dt.and_local_timezone(timezone).single())
-    //     .context("failed to parse date string in read_date_string")?;
 
     let timestamp = date_time.timestamp() as f64
         + (date_time.timestamp_subsec_nanos() as f64) / (10f64.powi(9));
@@ -478,27 +470,29 @@ pub fn swift_dateformat_to_strptime(swift_format: &str) -> String {
 
             // Fractional seconds
             'S' => {
-                let count = count_consecutive_chars(&mut chars, 'S') + 1;
-                // strptime doesn't have direct support for fractional seconds
-                // This is a limitation - you might need to handle this separately
-                match count {
-                    1..=6 => result.push_str("%f"), // Microseconds (not standard strptime)
-                    _ => result.push_str("%f"),
-                }
+                count_consecutive_chars(&mut chars, 'S');
+                result.push_str("%f");
+            }
+
+            '.' if chars.peek() == Some(&'S') => {
+                count_consecutive_chars(&mut chars, 'S');
+                result.push_str("%.f");
             }
 
             // Time zone patterns
             'z' => {
-                let count = count_consecutive_chars(&mut chars, 'z') + 1;
-                match count {
-                    1..=3 => result.push_str("%z"), // +HHMM offset
-                    _ => result.push_str("%Z"),     // Time zone name
-                }
+                count_consecutive_chars(&mut chars, 'z');
+                result.push_str("%Z");
             }
 
             'Z' => {
                 let _count = count_consecutive_chars(&mut chars, 'Z');
-                result.push_str("%Z"); // Time zone name
+                result.push_str("%#z");
+            }
+
+            'X' | 'x' => {
+                let _count = count_consecutive_chars(&mut chars, ch);
+                result.push_str("%#z");
             }
 
             // Handle quoted literals
@@ -539,9 +533,7 @@ fn count_consecutive_chars(
 
 #[aidoku_wasm_function]
 fn object_len(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_len")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_len");
     let wasm_store = caller.data();
     if let Value::Object(ObjectValue::ValueMap(hm)) = wasm_store
         .get_std_value(descriptor)
@@ -554,6 +546,25 @@ fn object_len(caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32>
     }
 }
 
+fn read_object_key(
+    caller: &mut Caller<'_, WasmStore>,
+    key_i32: i32,
+    key_len_i32: i32,
+    function: &str,
+) -> Result<String> {
+    let key_offset = usize::try_from(key_i32)
+        .with_context(|| format!("failed to convert key_i32 in {function}"))?;
+    let key_len: usize = key_len_i32
+        .try_into()
+        .ok()
+        .filter(|&key_len| key_len > 0)
+        .with_context(|| format!("invalid key_len in {function}"))?;
+    let memory =
+        get_memory(caller).with_context(|| format!("failed to get memory in {function}"))?;
+    read_memory_string(&memory, &*caller, key_offset, key_len)
+        .with_context(|| format!("failed to read key string in {function}"))
+}
+
 #[aidoku_wasm_function]
 fn object_get(
     mut caller: Caller<'_, WasmStore>,
@@ -561,20 +572,8 @@ fn object_get(
     key_i32: i32,
     key_len_i32: i32,
 ) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_get")?;
-    let key_offset: usize = key_i32
-        .try_into()
-        .context("failed to convert key_i32 in object_get")?;
-    let key_len: usize = key_len_i32
-        .try_into()
-        .ok()
-        .filter(|&key_len| key_len > 0)
-        .context("invalid key_len in object_get")?;
-    let memory = get_memory(&mut caller).context("failed to get memory in object_get")?;
-    let key = read_memory_string(&memory, &caller, key_offset, key_len)
-        .context("failed to read key string in object_get")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_get");
+    let key = read_object_key(&mut caller, key_i32, key_len_i32, "object_get")?;
     let wasm_store = caller.data_mut();
     let object_ref = wasm_store
         .get_std_value(descriptor)
@@ -605,7 +604,7 @@ fn object_get(
             .into(),
         _ => return Err(anyhow::anyhow!("missing implementation in object_get")),
     };
-    Ok(wasm_store.store_std_value(value, Some(descriptor)) as i32)
+    Ok(wasm_store.store_std_value(value) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -616,23 +615,9 @@ fn object_set(
     key_len_i32: i32,
     value_i32: i32,
 ) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_set")?;
-    let value_descriptor: usize = value_i32
-        .try_into()
-        .context("failed to convert value_i32 in object_set")?;
-    let key_offset: usize = key_i32
-        .try_into()
-        .context("failed to convert key_i32 in object_set")?;
-    let key_len: usize = key_len_i32
-        .try_into()
-        .ok()
-        .filter(|&key_len| key_len > 0)
-        .context("invalid key_len in object_set")?;
-    let memory = get_memory(&mut caller).context("failed to get memory in object_set")?;
-    let key = read_memory_string(&memory, &caller, key_offset, key_len)
-        .context("failed to read key string in object_set")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_set");
+    let value_descriptor: usize = convert_i32_to_usize!(value_i32, "object_set");
+    let key = read_object_key(&mut caller, key_i32, key_len_i32, "object_set")?;
     let wasm_store = caller.data_mut();
     let value = wasm_store
         .get_std_value(value_descriptor)
@@ -663,20 +648,8 @@ fn object_remove(
     key_i32: i32,
     key_len_i32: i32,
 ) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_remove")?;
-    let key_offset: usize = key_i32
-        .try_into()
-        .context("failed to convert key_i32 in object_remove")?;
-    let key_len: usize = key_len_i32
-        .try_into()
-        .ok()
-        .filter(|&key_len| key_len > 0)
-        .context("invalid key_len in object_remove")?;
-    let memory = get_memory(&mut caller).context("failed to get memory in object_remove")?;
-    let key = read_memory_string(&memory, &caller, key_offset, key_len)
-        .context("failed to read key string in object_remove")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_remove");
+    let key = read_object_key(&mut caller, key_i32, key_len_i32, "object_remove")?;
     let wasm_store = caller.data_mut();
     let mut value = wasm_store
         .get_std_value(descriptor)
@@ -697,9 +670,7 @@ fn object_remove(
 
 #[aidoku_wasm_function]
 fn object_keys(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_keys")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_keys");
     let wasm_store = caller.data_mut();
     let std_value = wasm_store
         .get_std_value(descriptor)
@@ -712,14 +683,12 @@ fn object_keys(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result
         .ok()
         .context("expected ValueMap in object_keys")?;
     let keys: Vec<Value> = hashmap_object.keys().cloned().map(Value::String).collect();
-    Ok(wasm_store.store_std_value(Value::Array(keys).into(), Some(descriptor)) as i32)
+    Ok(wasm_store.store_std_value(Value::Array(keys).into()) as i32)
 }
 
 #[aidoku_wasm_function]
 fn object_values(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in object_values")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "object_values");
     let wasm_store = caller.data_mut();
     let std_value = wasm_store
         .get_std_value(descriptor)
@@ -732,14 +701,12 @@ fn object_values(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Resu
         .ok()
         .context("expected ValueMap in object_values")?;
     let values: Vec<Value> = hashmap_object.values().cloned().collect();
-    Ok(wasm_store.store_std_value(Value::Array(values).into(), Some(descriptor)) as i32)
+    Ok(wasm_store.store_std_value(Value::Array(values).into()) as i32)
 }
 
 #[aidoku_wasm_function]
 fn array_len(mut caller: Caller<'_, WasmStore>, descriptor_i32: i32) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in array_len")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "array_len");
     let wasm_store = caller.data_mut();
     let std_value = wasm_store
         .get_std_value(descriptor)
@@ -757,12 +724,8 @@ fn array_get(
     descriptor_i32: i32,
     index_i32: i32,
 ) -> Result<i32> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in array_get")?;
-    let index: usize = index_i32
-        .try_into()
-        .context("failed to convert index_i32 in array_get")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "array_get");
+    let index: usize = convert_i32_to_usize!(index_i32, "array_get");
     let wasm_store = caller.data_mut();
     let value_ref = wasm_store
         .get_std_value(descriptor)
@@ -772,7 +735,7 @@ fn array_get(
             _ => Err(()),
         })
         .map_err(|_| anyhow::anyhow!("expected array and valid index in array_get"))?;
-    Ok(wasm_store.store_std_value(value_ref, Some(descriptor)) as i32)
+    Ok(wasm_store.store_std_value(value_ref) as i32)
 }
 
 #[aidoku_wasm_function]
@@ -782,12 +745,8 @@ fn array_set(
     index_i32: i32,
     value_i32: i32,
 ) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in array_set")?;
-    let value_descriptor: usize = value_i32
-        .try_into()
-        .context("failed to convert value_i32 in array_set")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "array_set");
+    let value_descriptor: usize = convert_i32_to_usize!(value_i32, "array_set");
     let wasm_store = caller.data_mut();
     let value_ref = wasm_store
         .get_std_value(value_descriptor)
@@ -817,12 +776,8 @@ fn array_append(
     descriptor_i32: i32,
     value_i32: i32,
 ) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in array_append")?;
-    let value_descriptor: usize = value_i32
-        .try_into()
-        .context("failed to convert value_i32 in array_append")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "array_append");
+    let value_descriptor: usize = convert_i32_to_usize!(value_i32, "array_append");
     let wasm_store = caller.data_mut();
     let value_ref = wasm_store
         .get_std_value(value_descriptor)
@@ -852,9 +807,7 @@ fn array_remove(
     descriptor_i32: i32,
     index_i32: i32,
 ) -> Result<()> {
-    let descriptor: usize = descriptor_i32
-        .try_into()
-        .context("failed to convert descriptor_i32 in array_remove")?;
+    let descriptor: usize = convert_i32_to_usize!(descriptor_i32, "array_remove");
     let wasm_store = caller.data_mut();
     let mut array = match wasm_store
         .get_std_value(descriptor)
@@ -881,38 +834,22 @@ impl FieldAsValue for Manga {
         match field {
             "source_id" => Some(Value::String(self.source_id.clone())),
             "id" => Some(Value::String(self.id.clone())),
-            "title" => self.title.clone().map(Value::String).or(Some(Value::Null)),
-            "author" => self.author.clone().map(Value::String).or(Some(Value::Null)),
-            "artist" => self.artist.clone().map(Value::String).or(Some(Value::Null)),
-            "description" => self
-                .description
-                .clone()
-                .map(Value::String)
-                .or(Some(Value::Null)),
-            "tags" => self
-                .tags
-                .clone()
-                .map(|tags| {
-                    Value::Array(tags.iter().map(|tag| Value::String(tag.clone())).collect())
-                })
-                .or(Some(Value::Null)),
-            "cover_url" => self
-                .cover_url
-                .clone()
-                .map(|url| Value::String(url.to_string()))
-                .or(Some(Value::Null)),
-            "url" => self
-                .url
-                .clone()
-                .map(|url| Value::String(url.to_string()))
-                .or(Some(Value::Null)),
+            "title" => nullable(self.title.clone(), Value::String),
+            "author" => nullable(self.author.clone(), Value::String),
+            "artist" => nullable(self.artist.clone(), Value::String),
+            "description" => nullable(self.description.clone(), Value::String),
+            "tags" => nullable(self.tags.clone(), |tags| {
+                Value::Array(tags.iter().map(|tag| Value::String(tag.clone())).collect())
+            }),
+            "cover_url" => nullable(self.cover_url.clone(), |url| Value::String(url.to_string())),
+            "url" => nullable(self.url.clone(), |url| Value::String(url.to_string())),
             "status" => Some(Value::Int(self.status.clone() as i64)),
             "nsfw" => Some(Value::Int(self.nsfw.clone() as i64)),
             "viewer" => Some(Value::Int(self.viewer.clone() as i64)),
-            "last_updated" => self.last_updated.map(Value::Date).or(Some(Value::Null)),
-            "last_opened" => self.last_opened.map(Value::Date).or(Some(Value::Null)),
-            "last_read" => self.last_read.map(Value::Date).or(Some(Value::Null)),
-            "date_added" => self.date_added.map(Value::Date).or(Some(Value::Null)),
+            "last_updated" => nullable(self.last_updated, Value::Date),
+            "last_opened" => nullable(self.last_opened, Value::Date),
+            "last_read" => nullable(self.last_read, Value::Date),
+            "date_added" => nullable(self.date_added, Value::Date),
             _ => None,
         }
     }
@@ -989,22 +926,39 @@ mod tests {
     fn test_timezone_conversions() {
         assert_eq!(
             swift_dateformat_to_strptime("yyyy-MM-dd'T'HH:mm:ssZ"),
-            "%Y-%m-%dT%H:%M:%S%Z"
+            "%Y-%m-%dT%H:%M:%S%#z"
+        );
+        assert_eq!(
+            swift_dateformat_to_strptime("yyyy-MM-dd'T'HH:mm:ssXXX"),
+            "%Y-%m-%dT%H:%M:%S%#z"
+        );
+        assert_eq!(
+            swift_dateformat_to_strptime("yyyy-MM-dd'T'HH:mm:ssxxx"),
+            "%Y-%m-%dT%H:%M:%S%#z"
         );
         assert_eq!(
             swift_dateformat_to_strptime("yyyy-MM-dd HH:mm:ss z"),
-            "%Y-%m-%d %H:%M:%S %z"
+            "%Y-%m-%d %H:%M:%S %Z"
+        );
+        assert_eq!(
+            swift_dateformat_to_strptime("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+            "%Y-%m-%dT%H:%M:%SZ"
         );
     }
 
     #[test]
     fn test_weebcentral_format() {
         let swift_format = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
-        let expected_strptime = "%Y-%m-%dT%H:%M:%S.%fZ";
+        let expected_strptime = "%Y-%m-%dT%H:%M:%S%.fZ";
 
         assert_eq!(
             swift_dateformat_to_strptime(swift_format),
             expected_strptime
+        );
+
+        assert_eq!(
+            swift_dateformat_to_strptime("yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"),
+            "%Y-%m-%dT%H:%M:%S%.f%#z"
         );
 
         let date_string = "2024-09-07T17:04:15.717Z";

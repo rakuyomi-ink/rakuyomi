@@ -4,22 +4,23 @@ use dom_query::Document;
 use wasm_macros::{aidoku_wasm_function, register_wasm_function};
 use wasmi::{Caller, Linker};
 
+use crate::source::wasm_imports::html as aidoku_html;
 use crate::source::{
     html_element::HTMLElement,
     wasm_store::{Value, WasmStore},
 };
 
 pub fn register_html_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
-    register_wasm_function!(linker, "html", "parse", parse)?; // OK
-    register_wasm_function!(linker, "html", "parse_fragment", parse_fragment)?; // OK
+    register_wasm_function!(linker, "html", "parse", parse)?;
+    register_wasm_function!(linker, "html", "parse_fragment", parse_fragment)?;
     register_wasm_function!(linker, "html", "escape", escape)?;
     register_wasm_function!(linker, "html", "unescape", unescape)?;
-    register_wasm_function!(linker, "html", "select", select)?; // OK
-    register_wasm_function!(linker, "html", "select_first", select_first)?; // OK
-    register_wasm_function!(linker, "html", "attr", attr)?; // OK
-    register_wasm_function!(linker, "html", "text", text)?; // OK
+    register_wasm_function!(linker, "html", "select", select)?;
+    register_wasm_function!(linker, "html", "select_first", select_first)?;
+    register_wasm_function!(linker, "html", "attr", attr)?;
+    register_wasm_function!(linker, "html", "text", text)?;
     register_wasm_function!(linker, "html", "untrimmed_text", untrimmed_text)?;
-    register_wasm_function!(linker, "html", "html", html)?; // OK
+    register_wasm_function!(linker, "html", "html", html)?;
     register_wasm_function!(linker, "html", "outer_html", outer_html)?;
     register_wasm_function!(linker, "html", "remove", remove)?;
     register_wasm_function!(linker, "html", "set_text", set_text)?;
@@ -29,13 +30,13 @@ pub fn register_html_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
     register_wasm_function!(linker, "html", "parent", parent)?;
     register_wasm_function!(linker, "html", "kind", kind)?;
     register_wasm_function!(linker, "html", "child_nodes", child_nodes)?;
-    register_wasm_function!(linker, "html", "children", children)?; // OK
+    register_wasm_function!(linker, "html", "children", children)?;
     register_wasm_function!(linker, "html", "siblings", siblings)?;
     register_wasm_function!(linker, "html", "next", next)?;
     register_wasm_function!(linker, "html", "previous", previous)?;
     register_wasm_function!(linker, "html", "base_uri", base_uri)?;
     register_wasm_function!(linker, "html", "own_text", own_text)?;
-    register_wasm_function!(linker, "html", "data", data)?; // OK
+    register_wasm_function!(linker, "html", "data", data)?;
     register_wasm_function!(linker, "html", "id", id)?;
     register_wasm_function!(linker, "html", "tag_name", tag_name)?;
     register_wasm_function!(linker, "html", "class_name", class_name)?;
@@ -47,49 +48,97 @@ pub fn register_html_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
     register_wasm_function!(linker, "html", "remove_attr", remove_attr)?;
     register_wasm_function!(linker, "html", "first", first)?;
     register_wasm_function!(linker, "html", "last", last)?;
-    register_wasm_function!(linker, "html", "get", get)?; // OK: fixed
-    register_wasm_function!(linker, "html", "size", size)?; // OK
+    register_wasm_function!(linker, "html", "get", get)?;
+    register_wasm_function!(linker, "html", "size", size)?;
 
     Ok(())
 }
 
-#[allow(dead_code)]
+macro_rules! forward_html_import {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[aidoku_wasm_function]
+            fn $name(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
+                aidoku_html::$name(caller, ptr)
+            }
+        )*
+    };
+}
+
+macro_rules! forward_html_import_with_string_argument {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[aidoku_wasm_function]
+            fn $name(
+                caller: Caller<'_, WasmStore>,
+                ptr: i32,
+                value: Option<String>,
+            ) -> Result<i32> {
+                aidoku_html::$name(caller, ptr, value)
+            }
+        )*
+    };
+}
+
+forward_html_import!(
+    text,
+    untrimmed_text,
+    html,
+    outer_html,
+    base_uri,
+    own_text,
+    data,
+    id,
+    tag_name,
+    class_name,
+    first,
+    last,
+);
+
+forward_html_import_with_string_argument!(
+    select, set_text, set_html, prepend, append, has_class, has_attr,
+);
+
 enum ResultContext {
-    // Success,
     InvalidDescriptor,
     InvalidString,
-    // InvalidHtml,
     InvalidQuery,
     #[allow(clippy::enum_variant_names)]
     NoResult,
-    // SwiftSoupError,
 }
 
 impl From<ResultContext> for i32 {
     fn from(result: ResultContext) -> Self {
         match result {
-            // Result::Success => 0,
             ResultContext::InvalidDescriptor => -1,
             ResultContext::InvalidString => -2,
             ResultContext::InvalidQuery => -4,
             ResultContext::NoResult => -5,
-            // Result::SwiftSoupError => -6,
         }
     }
 }
 impl From<ResultContext> for Result<i32> {
     fn from(result: ResultContext) -> Self {
-        match result {
-            // Result::Success => 0,
-            ResultContext::InvalidDescriptor => Ok(-1),
-            ResultContext::InvalidString => Ok(-2),
-            ResultContext::InvalidQuery => Ok(-4),
-            ResultContext::NoResult => Ok(-5),
-            // Result::SwiftSoupError => -6,
-        }
+        Ok(result.into())
     }
 }
 type FFIResult = Result<i32>;
+
+fn store_document(
+    caller: &mut Caller<'_, WasmStore>,
+    document: Document,
+    base_uri: Option<String>,
+) -> i32 {
+    let node_id = document.root().id;
+    let store = caller.data_mut();
+    let element = HTMLElement {
+        document: store.set_html(document),
+        node_id,
+        base_uri,
+    };
+
+    store.store_std_value(Value::from(vec![element]).into()) as i32
+}
 
 #[aidoku_wasm_function]
 fn parse(
@@ -97,43 +146,24 @@ fn parse(
     data: Option<String>,
     base_uri: Option<String>,
 ) -> FFIResult {
-    let store = caller.data_mut();
-
     let Some(text) = data else {
         return ResultContext::InvalidString.into();
     };
-    let document = Document::from(text);
-    let node_id = document.root().id;
-    let element = HTMLElement {
-        document: store.set_html(document),
-        node_id,
-        base_uri,
-    };
-
-    Ok(store.store_std_value(Value::from(vec![element]).into(), None) as i32)
+    Ok(store_document(&mut caller, Document::from(text), base_uri))
 }
 
 #[aidoku_wasm_function]
-pub fn parse_fragment(
+fn parse_fragment(
     mut caller: Caller<'_, WasmStore>,
     data: Option<String>,
     base_uri: Option<String>,
 ) -> FFIResult {
-    let store = caller.data_mut();
-
     let Some(text) = data else {
         return ResultContext::InvalidString.into();
     };
 
     let document = Document::from(format!("<html><head></head><body>{}</body></html>", text));
-    let node_id = document.root().id;
-    let element = HTMLElement {
-        document: store.set_html(document),
-        node_id,
-        base_uri,
-    };
-
-    Ok(store.store_std_value(Value::from(vec![element]).into(), None) as i32)
+    Ok(store_document(&mut caller, document, base_uri))
 }
 
 #[aidoku_wasm_function]
@@ -144,7 +174,7 @@ fn escape(mut caller: Caller<'_, WasmStore>, text: Option<String>) -> Result<i32
     let escaped = html_escape::encode_safe(&text).to_string();
 
     let store = caller.data_mut();
-    Ok(store.store_std_value(Value::from(escaped).into(), None) as i32)
+    Ok(store.store_std_value(Value::from(escaped).into()) as i32)
 }
 #[aidoku_wasm_function]
 fn unescape(mut caller: Caller<'_, WasmStore>, text: Option<String>) -> Result<i32> {
@@ -154,13 +184,8 @@ fn unescape(mut caller: Caller<'_, WasmStore>, text: Option<String>) -> Result<i
     let escaped = html_escape::decode_html_entities(&text).to_string();
 
     let store = caller.data_mut();
-    Ok(store.store_std_value(Value::from(escaped).into(), None) as i32)
+    Ok(store.store_std_value(Value::from(escaped).into()) as i32)
 }
-#[aidoku_wasm_function]
-fn select(caller: Caller<'_, WasmStore>, ptr: i32, selector: Option<String>) -> Result<i32> {
-    crate::source::wasm_imports::html::select(caller, ptr, selector)
-}
-
 #[aidoku_wasm_function]
 fn select_first(
     mut caller: Caller<'_, WasmStore>,
@@ -184,7 +209,6 @@ fn select_first(
 
     let mut selected_element = None;
     for el in html_elements.iter() {
-        // soup_first: Result<Option<HTMLElement>>
         match el.select_soup_first(wasm_store, &selector)? {
             Some(found) => {
                 selected_element = Some(found);
@@ -198,18 +222,15 @@ fn select_first(
         return ResultContext::NoResult.into();
     };
 
-    Ok(wasm_store.store_std_value(
-        Value::from(vec![selected_element]).into(),
-        Some(descriptor as usize),
-    ) as i32)
+    Ok(wasm_store.store_std_value(Value::from(vec![selected_element]).into()) as i32)
 }
 #[aidoku_wasm_function]
 fn attr(caller: Caller<'_, WasmStore>, ptr: i32, selector: Option<String>) -> Result<i32> {
-    match crate::source::wasm_imports::html::attr(caller, ptr, selector) {
+    match aidoku_html::attr(caller, ptr, selector) {
         Ok(v) => Ok(v),
         Err(err) => {
             if err
-                .downcast_ref::<crate::source::wasm_imports::html::AttributeNotFound>()
+                .downcast_ref::<aidoku_html::AttributeNotFound>()
                 .is_some()
             {
                 ResultContext::NoResult.into()
@@ -218,23 +239,6 @@ fn attr(caller: Caller<'_, WasmStore>, ptr: i32, selector: Option<String>) -> Re
             }
         }
     }
-}
-#[aidoku_wasm_function]
-fn text(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::text(caller, ptr)
-}
-#[aidoku_wasm_function]
-fn untrimmed_text(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::untrimmed_text(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn html(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::html(caller, ptr)
-}
-#[aidoku_wasm_function]
-fn outer_html(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::outer_html(caller, ptr)
 }
 #[aidoku_wasm_function]
 fn remove(mut caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
@@ -256,24 +260,12 @@ fn remove(mut caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
 
     Ok(0)
 }
-#[aidoku_wasm_function]
-pub fn set_text(caller: Caller<'_, WasmStore>, ptr: i32, text: Option<String>) -> FFIResult {
-    crate::source::wasm_imports::html::set_text(caller, ptr, text)
-}
-#[aidoku_wasm_function]
-fn set_html(caller: Caller<'_, WasmStore>, ptr: i32, text: Option<String>) -> FFIResult {
-    crate::source::wasm_imports::html::set_html(caller, ptr, text)
-}
-#[aidoku_wasm_function]
-fn prepend(caller: Caller<'_, WasmStore>, ptr: i32, text: Option<String>) -> FFIResult {
-    crate::source::wasm_imports::html::prepend(caller, ptr, text)
-}
-#[aidoku_wasm_function]
-fn append(caller: Caller<'_, WasmStore>, ptr: i32, text: Option<String>) -> FFIResult {
-    crate::source::wasm_imports::html::append(caller, ptr, text)
-}
-#[aidoku_wasm_function]
-fn parent(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
+
+fn with_html_elements(
+    caller: &mut Caller<'_, WasmStore>,
+    ptr: i32,
+    action: impl FnOnce(&mut WasmStore, &[HTMLElement]) -> Result<i32>,
+) -> Result<i32> {
     let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
         return ResultContext::InvalidDescriptor.into();
     };
@@ -289,12 +281,19 @@ fn parent(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
         return ResultContext::NoResult.into();
     };
 
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.parent(wasm_store))
-        .collect();
+    action(wasm_store, html_elements)
+}
 
-    Ok(wasm_store.store_std_value(Value::from(selected_elements).into(), Some(descriptor)) as i32)
+#[aidoku_wasm_function]
+fn parent(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.parent(wasm_store))
+            .collect();
+
+        Ok(wasm_store.store_std_value(Value::from(selected_elements).into()) as i32)
+    })
 }
 
 #[aidoku_wasm_function]
@@ -322,187 +321,70 @@ fn kind(mut caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
 
 #[aidoku_wasm_function]
 fn child_nodes(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.child_nodes(wasm_store).into_iter().flatten())
-        .collect();
-    Ok(wasm_store.store_std_value(
-        Value::HTMLElements(selected_elements).into(),
-        Some(descriptor),
-    ) as i32)
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.child_nodes(wasm_store).into_iter().flatten())
+            .collect();
+        Ok(wasm_store.store_std_value(Value::HTMLElements(selected_elements).into()) as i32)
+    })
 }
 
 #[aidoku_wasm_function]
 fn children(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.children(wasm_store).into_iter().flatten())
+            .collect();
 
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.children(wasm_store).into_iter().flatten())
-        .collect();
-
-    Ok(wasm_store.store_std_value(
-        Value::HTMLElements(selected_elements).into(),
-        Some(descriptor),
-    ) as i32)
+        Ok(wasm_store.store_std_value(Value::HTMLElements(selected_elements).into()) as i32)
+    })
 }
 #[aidoku_wasm_function]
 fn siblings(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.siblings(wasm_store).into_iter().flatten())
+            .collect();
 
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.siblings(wasm_store).into_iter().flatten())
-        .collect();
-
-    Ok(wasm_store.store_std_value(
-        Value::HTMLElements(selected_elements).into(),
-        Some(descriptor),
-    ) as i32)
+        Ok(wasm_store.store_std_value(Value::HTMLElements(selected_elements).into()) as i32)
+    })
 }
 #[aidoku_wasm_function]
 fn next(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.next(wasm_store))
+            .collect();
 
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.next(wasm_store))
-        .collect();
-
-    Ok(wasm_store.store_std_value(Value::from(selected_elements).into(), Some(descriptor)) as i32)
+        Ok(wasm_store.store_std_value(Value::from(selected_elements).into()) as i32)
+    })
 }
 
 #[aidoku_wasm_function]
 fn previous(mut caller: Caller<'_, WasmStore>, ptr: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let selected_elements: Vec<_> = html_elements
+            .iter()
+            .flat_map(|element| element.previous(wasm_store))
+            .collect();
 
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    let selected_elements: Vec<_> = html_elements
-        .iter()
-        .flat_map(|element| element.previous(wasm_store))
-        .collect();
-
-    Ok(wasm_store.store_std_value(Value::from(selected_elements).into(), Some(descriptor)) as i32)
+        Ok(wasm_store.store_std_value(Value::from(selected_elements).into()) as i32)
+    })
 }
 
-#[aidoku_wasm_function]
-fn base_uri(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::base_uri(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn own_text(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::own_text(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn data(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::data(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn id(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::id(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn tag_name(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::tag_name(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn class_name(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::class_name(caller, ptr)
-}
-#[aidoku_wasm_function]
-fn has_class(caller: Caller<'_, WasmStore>, ptr: i32, attr_name: Option<String>) -> Result<i32> {
-    crate::source::wasm_imports::html::has_class(caller, ptr, attr_name)
-}
 #[aidoku_wasm_function]
 fn add_class(mut caller: Caller<'_, WasmStore>, ptr: i32, name: Option<String>) -> Result<i32> {
     let Some(name) = name else {
         return ResultContext::InvalidString.into();
     };
 
-    let wasm_store = caller.data_mut();
-    let std_value = wasm_store
-        .get_std_value(ptr as usize)
-        .context("failed to get standard value")?;
-
-    let Some(first_element) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => elements.first(),
-        _ => None,
-    }) else {
-        return Ok(-1);
-    };
-
-    first_element.add_class(wasm_store, &name);
-
-    Ok(0)
+    aidoku_html::with_first_element(&mut caller, ptr, |wasm_store, first_element| {
+        first_element.add_class(wasm_store, &name);
+    })
 }
 #[aidoku_wasm_function]
 fn remove_class(mut caller: Caller<'_, WasmStore>, ptr: i32, name: Option<String>) -> Result<i32> {
@@ -510,27 +392,11 @@ fn remove_class(mut caller: Caller<'_, WasmStore>, ptr: i32, name: Option<String
         return ResultContext::InvalidString.into();
     };
 
-    let wasm_store = caller.data_mut();
-    let std_value = wasm_store
-        .get_std_value(ptr as usize)
-        .context("failed to get standard value")?;
-
-    let Some(first_element) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => elements.first(),
-        _ => None,
-    }) else {
-        return Ok(-1);
-    };
-
-    first_element.remove_class(wasm_store, &name);
-
-    Ok(0)
+    aidoku_html::with_first_element(&mut caller, ptr, |wasm_store, first_element| {
+        first_element.remove_class(wasm_store, &name);
+    })
 }
 
-#[aidoku_wasm_function]
-fn has_attr(caller: Caller<'_, WasmStore>, ptr: i32, attr_name: Option<String>) -> Result<i32> {
-    crate::source::wasm_imports::html::has_attr(caller, ptr, attr_name)
-}
 #[aidoku_wasm_function]
 fn set_attr(
     mut caller: Caller<'_, WasmStore>,
@@ -545,21 +411,9 @@ fn set_attr(
         return ResultContext::InvalidString.into();
     };
 
-    let wasm_store = caller.data_mut();
-    let std_value = wasm_store
-        .get_std_value(ptr as usize)
-        .context("failed to get standard value")?;
-
-    let Some(first_element) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => elements.first(),
-        _ => None,
-    }) else {
-        return Ok(-1);
-    };
-
-    first_element.set_attr(wasm_store, &name, &value);
-
-    Ok(0)
+    aidoku_html::with_first_element(&mut caller, ptr, |wasm_store, first_element| {
+        first_element.set_attr(wasm_store, &name, &value);
+    })
 }
 #[aidoku_wasm_function]
 fn remove_attr(mut caller: Caller<'_, WasmStore>, ptr: i32, name: Option<String>) -> Result<i32> {
@@ -567,83 +421,31 @@ fn remove_attr(mut caller: Caller<'_, WasmStore>, ptr: i32, name: Option<String>
         return ResultContext::InvalidString.into();
     };
 
-    let wasm_store = caller.data_mut();
-    let std_value = wasm_store
-        .get_std_value(ptr as usize)
-        .context("failed to get standard value")?;
-
-    let Some(first_element) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => elements.first(),
-        _ => None,
-    }) else {
-        return Ok(-1);
-    };
-
-    first_element.remove_attr(wasm_store, &name);
-
-    Ok(0)
+    aidoku_html::with_first_element(&mut caller, ptr, |wasm_store, first_element| {
+        first_element.remove_attr(wasm_store, &name);
+    })
 }
 
-#[aidoku_wasm_function]
-fn first(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::first(caller, ptr)
-}
-
-#[aidoku_wasm_function]
-fn last(caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    crate::source::wasm_imports::html::last(caller, ptr)
-}
-
-//
 #[aidoku_wasm_function]
 fn get(mut caller: Caller<'_, WasmStore>, ptr: i32, index: i32) -> FFIResult {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
+    with_html_elements(&mut caller, ptr, |wasm_store, html_elements| {
+        let len = html_elements.len() as i32;
+        if len == 0 {
+            return ResultContext::NoResult.into();
+        }
 
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    let len = html_elements.len() as i32;
-    if len == 0 {
-        return ResultContext::NoResult.into();
-    }
-
-    let element = html_elements.get(index as usize);
-    if let Some(element) = element {
-        Ok(
-            wasm_store.store_std_value(Value::from(vec![element.clone()]).into(), Some(descriptor))
-                as i32,
-        )
-    } else {
-        ResultContext::NoResult.into()
-    }
+        let element = html_elements.get(index as usize);
+        if let Some(element) = element {
+            Ok(wasm_store.store_std_value(Value::from(vec![element.clone()]).into()) as i32)
+        } else {
+            ResultContext::NoResult.into()
+        }
+    })
 }
 
 #[aidoku_wasm_function]
 fn size(mut caller: Caller<'_, WasmStore>, ptr: i32) -> Result<i32> {
-    let Some(descriptor): Option<usize> = ptr.try_into().ok() else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-
-    let wasm_store = caller.data_mut();
-    let Some(std_value) = wasm_store.get_std_value(descriptor) else {
-        return ResultContext::InvalidDescriptor.into();
-    };
-    let Some(html_elements) = (match std_value.as_ref() {
-        Value::HTMLElements(elements) => Some(elements),
-        _ => None,
-    }) else {
-        return ResultContext::NoResult.into();
-    };
-
-    Ok(html_elements.len() as i32)
+    with_html_elements(&mut caller, ptr, |_, html_elements| {
+        Ok(html_elements.len() as i32)
+    })
 }

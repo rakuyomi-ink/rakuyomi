@@ -11,12 +11,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context as _, Result};
+use anyhow::{anyhow, Context as _, Result};
 use d4rt_rs::value::Value;
 use d4rt_rs::Context;
 use serde_json::{json, Value as JsonValue};
@@ -24,45 +23,17 @@ use serde_json::{json, Value as JsonValue};
 use crate::resource_usage::ResourceRegistry;
 use crate::source::mangayomi::bridge::{
     filter_list_value, map_set, nmap, register_bridge, value_to_json, wrap, BridgeClasses,
-    BridgeState, StateRef,
+    BridgeState, StateRef, MSOURCE_KEYS,
 };
 use crate::source::mangayomi::html::MangaYomiDom;
+use crate::source::mangayomi::worker::{WorkerRequest, WorkerRuntime, DART_WORKER_CONFIG};
 use crate::source::source_settings::SourceSettings;
 
 /// How long a single extension method call may run before it is aborted.
 pub const DEFAULT_INVOKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Request sent to the worker thread. `args` is a JSON array serialising
-/// the positional arguments of the method call.
-struct WorkerRequest {
-    method: String,
-    args: String,
-    reply: Sender<Result<String>>,
-}
-
-/// Runs one MangaYomi extension. All calls are synchronous from the outside;
-/// each one blocks until the interpreter produces the result.
 pub struct MangayomiRuntime {
-    /// The extension source code, as installed (index.json `sourceCodeUrl`).
-    code: String,
-    /// The `index.json` entry of the extension, used to build the `MSource`
-    /// argument for `main()`.
-    metadata: JsonValue,
-    /// Source preference values (`getPreferenceValue`), shared with the
-    /// extension through the bridge and visible to the source so settings
-    /// survive worker restarts.
-    prefs: Arc<Mutex<SourceSettings>>,
-    timeout: Duration,
-    worker: Mutex<Option<WorkerHandle>>,
-    /// The source id this runtime reports its VM memory under.
-    source_id: String,
-    /// Runtime usage registry this runtime reports its VM memory to.
-    usage: ResourceRegistry,
-}
-
-struct WorkerHandle {
-    tx: Sender<WorkerRequest>,
-    thread: JoinHandle<()>,
+    worker: WorkerRuntime,
 }
 
 impl MangayomiRuntime {
@@ -74,115 +45,31 @@ impl MangayomiRuntime {
         timeout: Duration,
         usage: ResourceRegistry,
     ) -> Result<Self> {
-        // The worker is not spawned here: `invoke` starts (or restarts) it
-        // on demand, so an extension only occupies a thread while a call is
-        // actually running.
         Ok(Self {
-            code,
-            metadata,
-            prefs,
-            timeout,
-            worker: Mutex::new(None),
-            source_id,
-            usage,
+            worker: WorkerRuntime::new(
+                source_id,
+                code,
+                metadata,
+                prefs,
+                timeout,
+                usage,
+                worker_loop,
+                DART_WORKER_CONFIG,
+            ),
         })
     }
 
     /// Stops the worker thread, if any. The runtime is fully reusable: the
     /// next `invoke` spawns a fresh worker.
     pub fn stop_worker(&self) {
-        let Ok(mut worker) = self.worker.lock() else {
-            return;
-        };
-        *worker = None;
+        self.worker.stop_worker();
     }
 
     /// Calls a method of the provider instance (`getPopular`, `getDetail`,
     /// `getPageList`, `getFilterList`, `search`, `headers`, `supportsLatest`,
     /// ...) and returns the JSON value produced by the interpreter.
     pub fn invoke(&self, method: &str, args: Vec<JsonValue>) -> Result<JsonValue> {
-        let mut attempts = 0;
-        loop {
-            let reply_rx = {
-                let mut worker = self.worker.lock().unwrap();
-                let needs_restart = worker
-                    .as_ref()
-                    .map(|w| w.thread.is_finished())
-                    .unwrap_or(true);
-                if needs_restart {
-                    *worker = None;
-                    drop(worker);
-                    self.start_worker()?;
-                    continue;
-                }
-                let (reply_tx, reply_rx) = channel();
-                worker
-                    .as_ref()
-                    .unwrap()
-                    .tx
-                    .send(WorkerRequest {
-                        method: method.to_string(),
-                        args: serde_json::to_string(&args).unwrap_or_else(|_| "[]".to_string()),
-                        reply: reply_tx,
-                    })
-                    .context("failed to send request to extension worker")?;
-                reply_rx
-            };
-
-            match reply_rx.recv_timeout(self.timeout) {
-                Ok(result) => {
-                    let json = result?;
-                    return serde_json::from_str(&json).context("extension returned invalid JSON");
-                }
-                Err(_) => {
-                    // The worker is stuck (e.g. the extension entered an
-                    // infinite loop). Restart it so the next call works.
-                    log::warn!(
-                        "MangaYomi extension call `{}` timed out; restarting the runtime",
-                        method
-                    );
-                    let mut worker = self.worker.lock().unwrap();
-                    *worker = None;
-                    attempts += 1;
-                    if attempts >= 2 {
-                        bail!("extension call `{}` timed out twice", method);
-                    }
-                }
-            }
-        }
-    }
-
-    fn start_worker(&self) -> Result<()> {
-        let source_id = self.source_id.clone();
-        let code = self.code.clone();
-        let metadata = self.metadata.clone();
-        let prefs = self.prefs.clone();
-        let timeout = self.timeout;
-        let usage = self.usage.clone();
-
-        let (tx, rx) = channel();
-        let thread = std::thread::Builder::new()
-            .name("mangayomi-worker".to_string())
-            .spawn(move || {
-                worker_main(rx, &source_id, &code, &metadata, prefs, timeout, usage);
-            })
-            .context("failed to spawn MangaYomi extension worker thread")?;
-        *self.worker.lock().unwrap() = Some(WorkerHandle { tx, thread });
-        Ok(())
-    }
-}
-
-fn worker_main(
-    rx: Receiver<WorkerRequest>,
-    source_id: &str,
-    code: &str,
-    metadata: &JsonValue,
-    prefs: Arc<Mutex<SourceSettings>>,
-    timeout: Duration,
-    usage: ResourceRegistry,
-) {
-    if let Err(err) = worker_loop(rx, source_id, code, metadata, prefs, timeout, usage) {
-        log::warn!("MangaYomi extension worker exited: {:#}", err);
+        self.worker.invoke(method, args)
     }
 }
 
@@ -196,12 +83,6 @@ fn worker_loop(
     usage: ResourceRegistry,
 ) -> Result<()> {
     let mut ctx = Context::new();
-    ctx.grant(d4rt_rs::permission::Permission::Filesystem(
-        d4rt_rs::permission::FilesystemPermission::Any,
-    ));
-    ctx.grant(d4rt_rs::permission::Permission::Network(
-        d4rt_rs::permission::NetworkPermission::Any,
-    ));
 
     let client = crate::tls::blocking_client_builder()
         .timeout(Duration::from_secs(60))
@@ -209,7 +90,7 @@ fn worker_loop(
         .context("failed to build HTTP client for MangaYomi worker")?;
     let state: StateRef = Rc::new(RefCell::new(BridgeState {
         client,
-        dom: MangaYomiDom::new(),
+        dom: MangaYomiDom::default(),
         prefs,
     }));
     let classes = register_bridge(&mut ctx, state);
@@ -269,19 +150,7 @@ fn context_memory_estimate(ctx: &Context) -> u64 {
 /// `index.json` entry of the extension.
 fn build_msource(classes: &BridgeClasses, metadata: &JsonValue) -> Value {
     let n = nmap();
-    for key in [
-        "id",
-        "name",
-        "baseUrl",
-        "lang",
-        "isFullData",
-        "hasCloudflare",
-        "dateFormat",
-        "dateFormatLocale",
-        "apiUrl",
-        "additionalParams",
-        "notes",
-    ] {
+    for key in MSOURCE_KEYS {
         match metadata.get(key) {
             Some(JsonValue::String(s)) => map_set(&n, key, Value::str(s)),
             Some(JsonValue::Bool(b)) => map_set(&n, key, Value::Bool(*b)),

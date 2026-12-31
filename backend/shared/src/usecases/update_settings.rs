@@ -86,7 +86,12 @@ pub struct UpdateableSettings {
     optimize_image: bool,
     library_view_mode: LibraryViewMode,
     search_view_mode: SearchViewMode,
+    /// Read-only here: RAM storage is reconfigured through
+    /// `POST /settings/mount-tmpfs`, and the GET response still exposes both
+    /// values for the settings UI.
+    #[serde(skip_deserializing)]
     ram_storage_enabled: bool,
+    #[serde(skip_deserializing)]
     ram_storage_size_mb: usize,
     cookie_sync_server_url: Option<String>,
     cookie_sync_device_name: Option<String>,
@@ -114,7 +119,10 @@ fn clean_opt(s: Option<String>) -> Option<String> {
 }
 
 impl UpdateableSettings {
-    /// The download folder these settings ask for, if any.
+    /// The storage path this update is asking for, before it is applied.
+    ///
+    /// Callers that must prepare the directory first need it ahead of
+    /// `update_settings`, without persisting anything.
     pub fn storage_path(&self) -> Option<&PathBuf> {
         self.storage_path.as_ref()
     }
@@ -253,11 +261,10 @@ mod tests {
     #[test]
     fn test_update_settings_applies_source_lists() {
         let mut settings = Settings::default();
-        let mut source_lists = Vec::new();
-        source_lists.push(crate::settings::SourceList {
+        let source_lists = vec![crate::settings::SourceList {
             url: Url::parse("https://github.com/lnreader/lnreader-plugins").unwrap(),
             source_type: crate::settings::SourceListType::LnReader,
-        });
+        }];
         let updateable = UpdateableSettings {
             source_lists: source_lists.clone(),
             ..UpdateableSettings::from(&settings)
@@ -327,5 +334,17 @@ mod tests {
 
         let deserialized: UpdateableSettings = serde_json::from_value(value).unwrap();
         assert_eq!(deserialized.cookie_sync_chat_id, Some(i64::MIN));
+    }
+
+    #[test]
+    fn the_requested_storage_path_is_readable_before_the_update_is_applied() {
+        let requested = std::path::PathBuf::from("/chosen/by/the/client");
+        let mut body =
+            serde_json::to_value(UpdateableSettings::from(&Settings::default())).unwrap();
+        body["storage_path"] = serde_json::json!(requested);
+
+        let update: UpdateableSettings = serde_json::from_value(body).unwrap();
+
+        assert_eq!(update.storage_path(), Some(&requested));
     }
 }

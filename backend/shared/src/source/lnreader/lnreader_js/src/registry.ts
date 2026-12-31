@@ -1,6 +1,3 @@
-// Plugin-facing module registry. Bundled npm packages are inlined by bun into
-// the single output file; `__require` hands them out under the same names the
-// LNReader app uses (`cheerio`, `dayjs`, `@libs/*`, ...).
 
 import * as cheerio from "cheerio";
 import dayjs from "dayjs";
@@ -8,10 +5,6 @@ import * as htmlparser2 from "htmlparser2";
 import urlencode from "./urlencode";
 import { gcm } from "@noble/ciphers/aes.js";
 
-// parse5 is not bundled (see the `file:` overrides in package.json): cheerio
-// loads with htmlparser2 by default, which is what the LNReader plugins expect
-// anyway. Plugins that explicitly opt out of the default parser would hit the
-// stub's error, so only touch the default when the option is left unspecified.
 const cheerioLoad = cheerio.load.bind(cheerio);
 const cheerioPatched: typeof cheerio = {
   ...cheerio,

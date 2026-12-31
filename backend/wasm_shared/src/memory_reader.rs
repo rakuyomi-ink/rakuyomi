@@ -1,12 +1,15 @@
 use wasmi::{AsContext, AsContextMut, Memory};
 
-// TODO use Results instead of Options
 pub fn read_bytes(
     memory: &Memory,
     store: &impl AsContext,
     offset: usize,
     length: usize,
 ) -> Option<Vec<u8>> {
+    let end = offset.checked_add(length)?;
+    if end > memory.data_size(store) {
+        return None;
+    }
     let mut bytes = vec![0u8; length];
     memory.read(store, offset, bytes.as_mut_slice()).ok()?;
 
@@ -30,9 +33,8 @@ pub fn read_values<T: FromLeBytes + Sized>(
     count: usize,
 ) -> Option<Vec<T>> {
     let element_size = std::mem::size_of::<T>();
-    let bytes_size = element_size * count;
-    let mut buf: Vec<u8> = vec![0u8; bytes_size];
-    memory.read(store, offset, buf.as_mut_slice()).ok()?;
+    let bytes_size = element_size.checked_mul(count)?;
+    let buf = read_bytes(memory, store, offset, bytes_size)?;
 
     let elements: Vec<T> = buf
         .chunks(element_size)

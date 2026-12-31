@@ -261,10 +261,8 @@ pub struct Settings {
     #[serde(default)]
     pub library_sorting_mode: LibrarySortingMode,
 
-    #[serde(default)]
     pub concurrent_requests_pages: Option<usize>,
 
-    #[serde(default)]
     pub api_sync: Option<String>,
 
     #[serde(default = "default_true")]
@@ -294,10 +292,9 @@ pub struct Settings {
     #[serde(default)]
     pub suwayomi: TrackingServiceSettings,
 
-    #[serde(default = "default_false")]
+    #[serde(default)]
     pub enabled_cron_check_mangas_update: bool,
 
-    #[serde(default)]
     pub source_skip_cron: Option<String>,
 
     #[serde(default)]
@@ -322,19 +319,15 @@ pub struct Settings {
     pub ram_storage_size_mb: usize,
 
     /// Cookie sync server URL (Telegram Bot Deno server).
-    #[serde(default)]
     pub cookie_sync_server_url: Option<String>,
 
     /// Device name after pairing with the cookie sync bot.
-    #[serde(default)]
     pub cookie_sync_device_name: Option<String>,
 
     /// Telegram chat_id after pairing.
-    #[serde(default)]
     pub cookie_sync_chat_id: Option<i64>,
 
     /// API token for authenticating with the cookie sync bot.
-    #[serde(default)]
     pub cookie_sync_api_token: Option<String>,
 
     /// An optional HTTP/HTTPS/SOCKS5 proxy URL used for all outgoing requests.
@@ -375,10 +368,6 @@ pub(crate) fn default_oauth_server_url() -> String {
 
 fn is_default_storage_size_limit(size: &StorageSizeLimit) -> bool {
     *size == default_storage_size_limit()
-}
-
-fn default_false() -> bool {
-    false
 }
 
 fn default_true() -> bool {

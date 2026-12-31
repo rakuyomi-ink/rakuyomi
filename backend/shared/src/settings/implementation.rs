@@ -2,7 +2,8 @@ use std::{fs::File, path::Path};
 
 use anyhow::{Context, Result};
 
-use super::schema::{default_oauth_server_url, Settings};
+use super::schema::{default_oauth_server_url, Settings, TrackingServiceSettings};
+use crate::model::TrackingService;
 
 /// Host of the cookie sync bot before it moved to Cloudflare Workers. Saved
 /// settings that still point at it are rewritten on load, otherwise installs
@@ -29,21 +30,46 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Writes the settings to `path` atomically: a temporary file next to it
-    /// is written and synced, then renamed over it. A save cut short (power
-    /// loss, a full disk) leaves the previous file whole, instead of an
-    /// empty or partial one the server could not start from.
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
-        let folder = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        serde_json_lenient::to_writer_pretty(&mut file, self)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
+        // Serialise before touching the file: truncating first would destroy
+        // the previous settings whenever the write fails.
+        let serialized = serde_json_lenient::to_string_pretty(self)?;
+        atomic_write(path, serialized.as_bytes())
+    }
 
-        Ok(())
+    /// Copies server-refreshed tracking credentials from a snapshot back into
+    /// the live settings.
+    pub fn merge_tracking_tokens_from(&mut self, other: &Settings) {
+        fn merge(target: &mut TrackingServiceSettings, source: &TrackingServiceSettings) {
+            target.access_token = source.access_token.clone();
+            target.refresh_token = source.refresh_token.clone();
+            target.username = source.username.clone();
+        }
+        merge(&mut self.anilist, &other.anilist);
+        merge(&mut self.myanimelist, &other.myanimelist);
+        merge(&mut self.shikimori, &other.shikimori);
+        merge(&mut self.kavita, &other.kavita);
+        merge(&mut self.bangumi, &other.bangumi);
+        merge(&mut self.mangabaka, &other.mangabaka);
+        merge(&mut self.komga, &other.komga);
+        merge(&mut self.suwayomi, &other.suwayomi);
+    }
+
+    /// Returns the tracking credentials block for `service`.
+    pub fn tracking_settings_mut(
+        &mut self,
+        service: TrackingService,
+    ) -> &mut TrackingServiceSettings {
+        match service {
+            TrackingService::Anilist => &mut self.anilist,
+            TrackingService::MyAnimeList => &mut self.myanimelist,
+            TrackingService::Shikimori => &mut self.shikimori,
+            TrackingService::Kavita => &mut self.kavita,
+            TrackingService::Bangumi => &mut self.bangumi,
+            TrackingService::Mangabaka => &mut self.mangabaka,
+            TrackingService::Komga => &mut self.komga,
+            TrackingService::Suwayomi => &mut self.suwayomi,
+        }
     }
 
     /// Drops the Deno Deploy URL in favour of the current default. Only the
@@ -66,8 +92,25 @@ impl Settings {
 /// Compares two URLs ignoring the trailing slash, so both
 /// `https://host` and `https://host/` match.
 fn same_origin(url: &str, legacy: &str) -> bool {
-    fn strip_slash(value: &str) -> &str {
-        value.trim_end_matches('/')
-    }
-    !url.is_empty() && strip_slash(url) == strip_slash(legacy)
+    !url.is_empty() && url.trim_end_matches('/') == legacy.trim_end_matches('/')
+}
+
+/// Replaces `path` with `contents` without ever leaving it truncated.
+///
+/// The new contents are written to a sibling file and renamed over the target,
+/// so a failure part-way leaves the previous file intact instead of empty.
+fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+
+    let directory = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", path.display()))?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    staged.write_all(contents)?;
+    staged
+        .persist(path)
+        .map_err(|err| err.error)
+        .map_err(anyhow::Error::from)?;
+
+    Ok(())
 }

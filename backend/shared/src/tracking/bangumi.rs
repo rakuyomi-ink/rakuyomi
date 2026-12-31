@@ -8,7 +8,7 @@ use crate::{
     settings::Settings,
 };
 
-use super::{build_client, Tracker};
+use super::{build_client, require_setting, Tracker};
 
 const BANGUMI_API_URL: &str = "https://api.bgm.tv";
 
@@ -46,8 +46,6 @@ impl Tracker for BangumiTracker {
             name_cn: Option<String>,
             eps: Option<i64>,
             volumes: Option<i64>,
-            #[allow(dead_code)]
-            date: Option<String>,
         }
 
         let client = build_client();
@@ -55,7 +53,7 @@ impl Tracker for BangumiTracker {
             keyword: query,
             sort: "match",
             filter: SearchFilter {
-                types: vec![1], // Book/Manga
+                types: vec![1],
                 nsfw: false,
             },
         };
@@ -118,7 +116,6 @@ impl Tracker for BangumiTracker {
             .send()
             .await?;
 
-        // 404 means not in collection yet
         if response.status() == 404 {
             return Ok(TrackingProgressSnapshot::default());
         }
@@ -166,7 +163,6 @@ impl Tracker for BangumiTracker {
             vol_status: snapshot.volume_progress,
         };
 
-        // POST is upsert (create or update)
         client
             .post(format!(
                 "{BANGUMI_API_URL}/v0/users/-/collections/{media_id}"
@@ -178,7 +174,6 @@ impl Tracker for BangumiTracker {
             .await?
             .error_for_status()?;
 
-        // Re-fetch to return updated state
         self.fetch_progress(settings, media_id).await
     }
 
@@ -243,33 +238,24 @@ impl BangumiTracker {
             .await?
             .error_for_status()?;
 
-        #[derive(Deserialize)]
-        struct TokenResponse {
-            access_token: String,
-            refresh_token: Option<String>,
-        }
-
-        let tokens: TokenResponse = response.json().await?;
-        Ok((tokens.access_token, tokens.refresh_token))
+        super::parse_token_response(response).await
     }
 }
 
 fn require_token(settings: &Settings) -> Result<&str> {
-    settings
-        .bangumi
-        .access_token
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("Bangumi access token is not configured")
+    require_setting(
+        settings.bangumi.access_token.as_deref(),
+        "Bangumi access token is not configured",
+    )
 }
 
 fn parse_status(status: i32) -> Option<TrackingStatus> {
     match status {
-        3 => Some(TrackingStatus::Current),   // 在看 (Doing)
-        2 => Some(TrackingStatus::Completed), // 看过 (Done)
-        4 => Some(TrackingStatus::Paused),    // 搁置 (OnHold)
-        5 => Some(TrackingStatus::Dropped),   // 抛弃 (Dropped)
-        1 => Some(TrackingStatus::Planning),  // 想看 (Wish)
+        3 => Some(TrackingStatus::Current),
+        2 => Some(TrackingStatus::Completed),
+        4 => Some(TrackingStatus::Paused),
+        5 => Some(TrackingStatus::Dropped),
+        1 => Some(TrackingStatus::Planning),
         _ => None,
     }
 }
@@ -281,7 +267,7 @@ fn format_status(status: TrackingStatus) -> i32 {
         TrackingStatus::Paused => 4,
         TrackingStatus::Dropped => 5,
         TrackingStatus::Planning => 1,
-        TrackingStatus::Repeating => 3, // No direct mapping, use Doing
+        TrackingStatus::Repeating => 3,
     }
 }
 
@@ -302,14 +288,7 @@ mod tests {
 
     #[test]
     fn format_status_roundtrip() {
-        let statuses = [
-            TrackingStatus::Current,
-            TrackingStatus::Completed,
-            TrackingStatus::Paused,
-            TrackingStatus::Dropped,
-            TrackingStatus::Planning,
-        ];
-        for status in statuses {
+        for status in super::super::TRACKING_STATUSES[..5].iter().copied() {
             let formatted = format_status(status);
             assert_eq!(parse_status(formatted), Some(status));
         }

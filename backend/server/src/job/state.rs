@@ -6,11 +6,8 @@ use uuid::Uuid;
 use crate::AppError;
 
 use super::{
-    download_chapter::DownloadChapterJob,
-    download_scanlator_chapters::DownloadScanlatorChaptersJob,
-    download_unread_chapters::DownloadUnreadChaptersJob,
-    refresh_library_chapters::RefreshLibraryChaptersJob,
-    refresh_library_details::RefreshLibraryDetailsJob,
+    download_chapter::DownloadChapterJob, download_chapters::DownloadChaptersJob,
+    refresh_library::RefreshLibraryJob,
 };
 
 pub enum JobState<Progress, Output, Error> {
@@ -30,10 +27,10 @@ pub trait Job {
 
 pub enum RunningJob {
     Chapter(DownloadChapterJob),
-    UnreadChapters(DownloadUnreadChaptersJob),
-    ScanlatorChapters(DownloadScanlatorChaptersJob),
-    LibraryChapters(RefreshLibraryChaptersJob),
-    LibraryDetails(RefreshLibraryDetailsJob),
+    UnreadChapters(DownloadChaptersJob),
+    ScanlatorChapters(DownloadChaptersJob),
+    LibraryChapters(RefreshLibraryJob),
+    LibraryDetails(RefreshLibraryJob),
 }
 
 #[derive(Default, Clone)]

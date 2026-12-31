@@ -35,13 +35,6 @@ pub(crate) struct MangaYomiDom {
 }
 
 impl MangaYomiDom {
-    pub fn new() -> Self {
-        Self {
-            documents: Vec::new(),
-            handles: RefCell::new(Vec::new()),
-        }
-    }
-
     /// Parses HTML and returns the stable document id.
     pub fn parse(&mut self, html: &str) -> usize {
         self.documents.push(Document::from(html));
@@ -74,13 +67,6 @@ impl MangaYomiDom {
         let handle = map_int(native, "node")? as usize;
         let node = self.node(doc_id, handle)?;
         Some((doc_id, handle, node))
-    }
-
-    /// The document root element handle (the `<html>` element). `parse`
-    /// registers the root as handle 0, so this is constant per document.
-    pub fn root(&self, doc_id: usize) -> Option<usize> {
-        self.documents.get(doc_id)?;
-        Some(0)
     }
 
     /// The `<html>` element node of `doc_id`, mirroring the `documentElement`
@@ -134,14 +120,16 @@ pub(crate) fn attr_regex(outer_html: &str, attr: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+pub(crate) fn attr_or_regex(node: NodeRef<'_>, attr: &str) -> Option<String> {
+    node.attr(attr)
+        .map(|v| v.to_string())
+        .or_else(|| attr_regex(&node.html(), attr))
+}
+
 /// Convenience accessor used by the bridge: attribute lookup with a fallback
 /// to the outer-HTML regex, mirroring the `html` package behavior MangaYomi
 /// relies on.
 pub(crate) fn element_attr(doc: &MangaYomiDom, native: &Value, name: &str) -> Option<String> {
     let (_, _, node) = doc.node_of(native)?;
-    if let Some(v) = node.attr(name) {
-        return Some(v.to_string());
-    }
-    let outer = node.html().to_string();
-    attr_regex(&outer, name)
+    attr_or_regex(node, name)
 }

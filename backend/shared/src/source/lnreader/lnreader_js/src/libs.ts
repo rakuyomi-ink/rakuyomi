@@ -1,10 +1,3 @@
-// Entry point of the LNReader plugin runtime.
-//
-// Built with bun into a single IIFE (`assets/libs.js`) and evaluated once per
-// source worker in global scope, after the Rust side has injected the globals
-// declared in `globals.d.ts`. Because the bundler wraps this file in a
-// function scope, everything plugins may reach as a bare global is attached
-// to `globalThis` here explicitly.
 
 import { TextDecoder, TextEncoder } from "./b64";
 import { Buffer, SlowBuffer } from "./buffer";
@@ -34,9 +27,6 @@ g.TextEncoder = TextEncoder;
 g.TextDecoder = TextDecoder;
 g.Buffer = Buffer;
 g.SlowBuffer = SlowBuffer;
-// `atob`/`btoa` are not attached here: they are provided natively by the
-// Rust host (see runtime.rs) so the plugin runtime does not depend on a pure
-// JS shim for the two most common browser globals.
 g.Headers = Headers;
 g.FormData = FormData;
 g.Blob = Blob;

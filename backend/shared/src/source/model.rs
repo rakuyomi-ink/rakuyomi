@@ -39,7 +39,7 @@ pub enum SettingDefinition {
         key: String,
         values: Vec<String>,
         titles: Option<Vec<String>>,
-        #[serde(default = "empty_vector")]
+        #[serde(default)]
         default: Vec<String>,
     },
     #[serde(rename = "login")]
@@ -49,7 +49,7 @@ pub enum SettingDefinition {
         title: String,
         key: String,
         placeholder: Option<String>,
-        #[serde(default = "empty_vector")]
+        #[serde(default)]
         default: Vec<String>,
     },
     #[serde(rename = "button", rename_all = "camelCase")]
@@ -67,14 +67,11 @@ pub enum SettingDefinition {
     Switch {
         title: String,
         key: String,
-        #[serde(default = "return_false")]
+        #[serde(default)]
         default: bool,
     },
     #[serde(rename = "text")]
     Text {
-        /// `serde(default)` keeps definitions without a title (aidoku WASM
-        /// sources, older probe caches) readable.
-        #[serde(default)]
         title: Option<String>,
         placeholder: Option<String>,
         key: String,
@@ -83,13 +80,6 @@ pub enum SettingDefinition {
     },
     #[serde(rename = "link")]
     Link { title: String, url: String },
-}
-
-fn empty_vector() -> Vec<String> {
-    Vec::new()
-}
-fn return_false() -> bool {
-    false
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq, FromPrimitive)]

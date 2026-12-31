@@ -72,24 +72,19 @@ async fn get_mangas_by_status(
     }): StateExtractor<State>,
     Query(query): Query<GetMangasByStatusQuery>,
 ) -> Result<Json<Vec<Manga>>, AppError> {
-    // Chapter storage before settings, the order every route locks them in.
-    let chapter_storage = chapter_storage.lock().await;
-    let settings = settings.lock().await;
-    let library_sorting_mode = &settings.library_sorting_mode;
+    let settings = settings.lock().await.clone();
+    let chapter_storage = chapter_storage.lock().await.clone();
+    let source_manager = source_manager.lock().await.clone();
 
     let mangas = usecases::get_mangas_by_status(
         &database,
         &query.status,
-        &*source_manager.lock().await,
-        library_sorting_mode,
+        &source_manager,
+        &settings.library_sorting_mode,
     )
     .await?;
 
-    Ok(listing_response(
-        mangas,
-        settings.library_view_mode,
-        &chapter_storage,
-    ))
+    Ok(listing_response(mangas, settings.library_view_mode, &chapter_storage).await)
 }
 
 #[cfg(test)]

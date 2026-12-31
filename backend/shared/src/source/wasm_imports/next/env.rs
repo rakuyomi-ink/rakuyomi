@@ -16,10 +16,10 @@ pub static LOG_PRINT: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 pub fn register_env_imports(linker: &mut Linker<WasmStore>) -> Result<()> {
-    register_wasm_function!(linker, "env", "print", print)?; // OK
-    register_wasm_function!(linker, "env", "sleep", sleep)?; // OK
+    register_wasm_function!(linker, "env", "print", print)?;
+    register_wasm_function!(linker, "env", "sleep", sleep)?;
     linker.func_wrap("env", "abort", abort)?;
-    register_wasm_function!(linker, "env", "send_partial_result", send_partial_result)?; // OK
+    register_wasm_function!(linker, "env", "send_partial_result", send_partial_result)?;
 
     Ok(())
 }
@@ -37,7 +37,10 @@ pub(crate) fn print(caller: Caller<'_, WasmStore>, string: Option<String>) -> Re
 }
 #[aidoku_wasm_function]
 pub fn sleep(_caller: Caller<'_, WasmStore>, seconds: i32) {
-    std::thread::sleep(std::time::Duration::from_secs(seconds as u64));
+    if seconds <= 0 {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_secs(seconds.min(60) as u64));
 }
 #[aidoku_wasm_function]
 fn send_partial_result(mut _caller: Caller<'_, WasmStore>, _i: i32) -> Result<()> {

@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::{
-    build_client, default_status_for_progress, get_json, parse_iso8601_timestamp, Tracker,
+    build_client, default_status_for_progress, get_json, parse_iso8601_timestamp, require_setting,
+    Tracker,
 };
 
 const MAL_API_URL: &str = "https://api.myanimelist.net/v2";
@@ -55,8 +56,6 @@ impl Tracker for MalTracker {
         }
         let request = request.query(&[
             ("q", query),
-            // MAL hides NSFW entries from search by default unless the
-            // nsfw flag is explicitly enabled.
             ("nsfw", "true"),
             ("limit", "5"),
             ("fields", "id,title,num_chapters,num_volumes"),
@@ -217,33 +216,22 @@ impl MalTracker {
             .await?
             .error_for_status()?;
 
-        #[derive(Deserialize)]
-        struct TokenResponse {
-            access_token: String,
-            refresh_token: Option<String>,
-        }
-
-        let tokens: TokenResponse = response.json().await?;
-        Ok((tokens.access_token, tokens.refresh_token))
+        super::parse_token_response(response).await
     }
 }
 
 fn require_client_id(settings: &Settings) -> Result<&str> {
-    settings
-        .myanimelist
-        .client_id
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("MyAnimeList client ID is not configured")
+    require_setting(
+        settings.myanimelist.client_id.as_deref(),
+        "MyAnimeList client ID is not configured",
+    )
 }
 
 fn require_access_token(settings: &Settings) -> Result<&str> {
-    settings
-        .myanimelist
-        .access_token
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .context("MyAnimeList access token is not configured")
+    require_setting(
+        settings.myanimelist.access_token.as_deref(),
+        "MyAnimeList access token is not configured",
+    )
 }
 
 fn parse_status(status: &str) -> Option<TrackingStatus> {
@@ -283,15 +271,7 @@ mod tests {
 
     #[test]
     fn format_status_roundtrip() {
-        let statuses = [
-            TrackingStatus::Current,
-            TrackingStatus::Completed,
-            TrackingStatus::Paused,
-            TrackingStatus::Dropped,
-            TrackingStatus::Planning,
-            TrackingStatus::Repeating,
-        ];
-        for status in statuses {
+        for status in super::super::TRACKING_STATUSES {
             let formatted = format_status(status);
             assert!(
                 parse_status(formatted).is_some(),
