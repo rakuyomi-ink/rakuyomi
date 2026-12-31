@@ -6,6 +6,7 @@ local DownloadUnreadChaptersJobDialog = BasicJobDialog:extend {
   title = _("Downloading chapters, this will take a while…"),
   success_message = _('Download complete!'),
   error_prefix = _("An error occurred while downloading chapters"),
+  cancel_message = _("Are you sure you want to cancel the download?"),
 }
 
 --- A plain function, not a method: BasicJobDialog calls
@@ -19,11 +20,6 @@ function DownloadUnreadChaptersJobDialog.format_progress(data)
   end
 
   return data.downloaded .. ' / ' .. data.total
-end
-
-function DownloadUnreadChaptersJobDialog:onCancellationRequested()
-  BasicJobDialog.onCancellationRequested(self)
-  self.success_message = _("Download cancelled!")
 end
 
 return DownloadUnreadChaptersJobDialog
